@@ -42,6 +42,7 @@ create table if not exists public.questions (
     option_3 text not null default '',
     option_4 text not null default '',
     correct_answer text not null default 'Unknown',
+    explanation text not null default '',
     is_mcq boolean not null default true,
     content_hash text unique not null,
     created_at timestamptz not null default now()

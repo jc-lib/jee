@@ -1,3 +1,4 @@
+import { GoogleGenAI } from '@google/genai';
 import { neon } from '@neondatabase/serverless';
 
 interface Env {
@@ -9,7 +10,17 @@ interface Env {
   CLOUDINARY_API_KEY?: string;
   CLOUDINARY_API_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
+  GEMINI_API_KEY?: string;
+  GEMINI_MODEL?: string;
   ALLOWED_ORIGINS?: string;
+}
+
+let explanationColumnReady = false;
+
+async function ensureExplanationColumn(sql: ReturnType<typeof neon>): Promise<void> {
+  if (explanationColumnReady) return;
+  await sql`ALTER TABLE public.questions ADD COLUMN IF NOT EXISTS explanation text NOT NULL DEFAULT ''`;
+  explanationColumnReady = true;
 }
 
 interface SessionPayload {
@@ -879,9 +890,10 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           return jsonResponse({ error: 'No test questions provided.' }, 400, cors);
         }
 
+        await ensureExplanationColumn(sql);
         const dbQuestions = await sql`
           SELECT id, source_file, subject, question_no, question, unit,
-                 option_1, option_2, option_3, option_4, correct_answer
+                 option_1, option_2, option_3, option_4, correct_answer, explanation
           FROM public.questions
           WHERE id = ANY(${qIds}::uuid[])
         `;
@@ -897,6 +909,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           option_3: string;
           option_4: string;
           correct_answer: string;
+          explanation: string;
         }
         const typedDbQs = dbQuestions as SubmittedDbQ[];
         const qMap = new Map<string, SubmittedDbQ>(typedDbQs.map((q) => [q.id, q]));
@@ -1041,10 +1054,11 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         `;
         if (!attRows[0]) return jsonResponse({ error: 'Attempt not found.' }, 404, cors);
 
+        await ensureExplanationColumn(sql);
         const ansRows = await sql`
           SELECT aa.selected_option, aa.correct_answer, aa.status, aa.marks_awarded,
                  q.id, q.source_file, q.subject, q.question_no, q.question, q.unit,
-                 q.option_1, q.option_2, q.option_3, q.option_4
+                 q.option_1, q.option_2, q.option_3, q.option_4, q.explanation
           FROM public.attempt_answers aa
           JOIN public.questions q ON q.id = aa.question_id
           WHERE aa.attempt_id = ${attemptId}
@@ -1063,6 +1077,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             option_3: String(r.option_3 || ''),
             option_4: String(r.option_4 || ''),
             correct_answer: String(r.correct_answer || ''),
+            explanation: String(r.explanation || ''),
           },
           selected: r.selected_option,
           correct: r.correct_answer,
@@ -1073,7 +1088,124 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         return jsonResponse({ attempt: attRows[0], rows: reviewRows }, 200, cors);
       }
 
-      const attemptDlMatch = route.match(/^\/student\/attempts\/([0-9a-f-]{36})\/downloaded$/i);
+      const explainMatch = route.match(/^\/student\/questions\/([0-9a-f-]{36})\/explain$/i);
+      if (method === 'POST' && explainMatch) {
+        const questionId = explainMatch[1];
+        await ensureExplanationColumn(sql);
+
+        // Only allow explaining questions the student has already submitted in an attempt
+        const submittedCheck = await sql`
+          SELECT 1
+          FROM public.attempt_answers aa
+          JOIN public.test_attempts ta ON ta.id = aa.attempt_id
+          WHERE aa.question_id = ${questionId}::uuid
+            AND ta.student_id = ${session.sub}::uuid
+          LIMIT 1
+        `;
+        if (submittedCheck.length === 0) {
+          return jsonResponse(
+            { error: 'Solutions are available only after submitting a mock test containing this question.' },
+            403,
+            cors
+          );
+        }
+
+        const qRows = await sql`
+          SELECT id, subject, unit, question, option_1, option_2, option_3, option_4, correct_answer, explanation
+          FROM public.questions
+          WHERE id = ${questionId}::uuid
+          LIMIT 1
+        `;
+        const q = qRows[0] as
+          | {
+              id: string;
+              subject: string;
+              unit: string;
+              question: string;
+              option_1: string;
+              option_2: string;
+              option_3: string;
+              option_4: string;
+              correct_answer: string;
+              explanation: string;
+            }
+          | undefined;
+        if (!q) return jsonResponse({ error: 'Question not found.' }, 404, cors);
+
+        const existingExpl = String(q.explanation || '').trim();
+        if (existingExpl) {
+          return jsonResponse({ explanation: existingExpl, cached: true }, 200, cors);
+        }
+
+        const geminiKey = (env.GEMINI_API_KEY || '').trim();
+        if (!geminiKey) {
+          return jsonResponse(
+            { error: 'AI explanations are not enabled yet. Set GEMINI_API_KEY in Cloudflare Pages Environment Variables.' },
+            503,
+            cors
+          );
+        }
+
+        const ai = new GoogleGenAI({
+          apiKey: geminiKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
+            },
+          },
+        });
+        const modelName = (env.GEMINI_MODEL || 'gemini-4-hydrogen').trim();
+        const prompt = [
+          `Subject: ${q.subject}`,
+          `Chapter: ${stripUnitNumber(q.unit)}`,
+          `Question: ${q.question}`,
+          `Option (1): ${q.option_1}`,
+          `Option (2): ${q.option_2}`,
+          `Option (3): ${q.option_3}`,
+          `Option (4): ${q.option_4}`,
+          `Official Correct Option: (${q.correct_answer})`,
+          '',
+          'Write a clear, accurate, step-by-step JEE Main solution proving why the official correct option is right. Use inline LaTeX wrapped in $...$ for math expressions. Keep it concise (under 220 words).',
+        ].join('\n');
+
+        let generated = '';
+        let lastErr = '';
+        for (let attemptIdx = 0; attemptIdx < 2; attemptIdx++) {
+          try {
+            const aiRes = await ai.models.generateContent({
+              model: modelName,
+              contents: prompt,
+              config: {
+                systemInstruction:
+                  'You are an expert JEE Main Physics, Chemistry, and Mathematics teacher. Give concise, mathematically accurate, step-by-step exam solutions using clean $...$ inline LaTeX.',
+              },
+            });
+            generated = (aiRes.text || '').trim();
+            if (generated) break;
+          } catch (e) {
+            lastErr = e instanceof Error ? e.message : 'Gemini request failed';
+            if (attemptIdx === 0) await new Promise((r) => setTimeout(r, 400));
+          }
+        }
+
+        if (!generated) {
+          return jsonResponse(
+            { error: lastErr || 'Could not generate solution right now. Please try again.' },
+            502,
+            cors
+          );
+        }
+
+        await sql`
+          UPDATE public.questions
+          SET explanation = ${generated}
+          WHERE id = ${questionId}::uuid
+        `;
+
+        return jsonResponse({ explanation: generated, cached: false }, 200, cors);
+      }
+
+      const attemptDlMatch = route.match(/^\/student\/attempts\/([0-9a-f-]{36})\/(?:downloaded|booklet-downloaded)$/i);
       if (method === 'POST' && attemptDlMatch) {
         const attemptId = attemptDlMatch[1];
         const updated = await sql`
@@ -1242,6 +1374,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
       // --- Questions Bank & Chunked CSV Upsert ---
       if (method === 'POST' && route === '/admin/questions/upsert') {
+        await ensureExplanationColumn(sql);
         const body = await readJson<{
           rows?: Array<{
             source_file: string;
@@ -1255,6 +1388,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             option_3: string;
             option_4: string;
             correct_answer: string;
+            explanation?: string;
             is_mcq: boolean;
             content_hash?: string;
           }>;
@@ -1287,6 +1421,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             option_3: string;
             option_4: string;
             correct_answer: string;
+            explanation: string;
             is_mcq: boolean;
             content_hash: string;
           }
@@ -1316,6 +1451,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             option_3: o3,
             option_4: o4,
             correct_answer: String(r.correct_answer || 'Unknown').trim() || 'Unknown',
+            explanation: String(r.explanation || '').trim(),
             is_mcq: Boolean(r.is_mcq),
             content_hash: cHash,
           });
@@ -1326,11 +1462,11 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           await sql`
             INSERT INTO public.questions (
               source_file, subject, question_no, question, unit, difficulty,
-              option_1, option_2, option_3, option_4, correct_answer, is_mcq, content_hash
+              option_1, option_2, option_3, option_4, correct_answer, explanation, is_mcq, content_hash
             )
             SELECT
               x.source_file, x.subject, x.question_no, x.question, x.unit, x.difficulty,
-              x.option_1, x.option_2, x.option_3, x.option_4, x.correct_answer, x.is_mcq, x.content_hash
+              x.option_1, x.option_2, x.option_3, x.option_4, x.correct_answer, x.explanation, x.is_mcq, x.content_hash
             FROM jsonb_to_recordset(${JSON.stringify(cleanRows)}::jsonb)
               AS x(
                 source_file text,
@@ -1344,6 +1480,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
                 option_3 text,
                 option_4 text,
                 correct_answer text,
+                explanation text,
                 is_mcq boolean,
                 content_hash text
               )
@@ -1355,6 +1492,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
               option_3 = EXCLUDED.option_3,
               option_4 = EXCLUDED.option_4,
               correct_answer = EXCLUDED.correct_answer,
+              explanation = CASE WHEN EXCLUDED.explanation <> '' THEN EXCLUDED.explanation ELSE public.questions.explanation END,
               is_mcq = EXCLUDED.is_mcq
           `;
         }
@@ -1362,6 +1500,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       }
 
       if (method === 'GET' && route === '/admin/questions') {
+        await ensureExplanationColumn(sql);
         const url = new URL(request.url);
         const subject = url.searchParams.get('subject') || 'All';
         const type = url.searchParams.get('type') || 'All';
@@ -1382,7 +1521,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
         const rows = await sql`
           SELECT id, source_file, subject, question_no, question, unit, difficulty,
-                 option_1, option_2, option_3, option_4, correct_answer, is_mcq
+                 option_1, option_2, option_3, option_4, correct_answer, explanation, is_mcq
           FROM public.questions
           WHERE (${subFilter}::text IS NULL OR subject = ${subFilter})
             AND (${mcqFilter}::boolean IS NULL OR is_mcq = ${mcqFilter})
@@ -1394,12 +1533,13 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       }
 
       if (method === 'GET' && route === '/admin/questions/export') {
+        await ensureExplanationColumn(sql);
         const url = new URL(request.url);
         const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
         const limit = Math.min(2000, Math.max(100, Number(url.searchParams.get('limit')) || 1000));
         const rows = await sql`
           SELECT id, source_file, subject, question_no, question, unit, difficulty,
-                 option_1, option_2, option_3, option_4, correct_answer, is_mcq
+                 option_1, option_2, option_3, option_4, correct_answer, explanation, is_mcq
           FROM public.questions
           ORDER BY subject, question_no, id
           OFFSET ${offset}
@@ -1432,6 +1572,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
       const qPatchMatch = route.match(/^\/admin\/questions\/([0-9a-f-]{36})$/i);
       if (method === 'PATCH' && qPatchMatch) {
+        await ensureExplanationColumn(sql);
         const qid = qPatchMatch[1];
         const body = await readJson<Record<string, unknown>>();
         const subject = SUBJECTS.includes(body.subject as (typeof SUBJECTS)[number]) ? String(body.subject) : undefined;
@@ -1457,6 +1598,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             option_3 = ${typeof body.option_3 === 'string' ? body.option_3 : cur.option_3},
             option_4 = ${typeof body.option_4 === 'string' ? body.option_4 : cur.option_4},
             correct_answer = ${typeof body.correct_answer === 'string' ? body.correct_answer.trim() || 'Unknown' : cur.correct_answer},
+            explanation = ${typeof body.explanation === 'string' ? body.explanation.trim() : cur.explanation || ''},
             is_mcq = ${typeof body.is_mcq === 'boolean' ? body.is_mcq : cur.is_mcq}
           WHERE id = ${qid}
           RETURNING *
@@ -1466,6 +1608,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
       // --- Student-Flagged Questions Review ---
       if (method === 'GET' && route === '/admin/flags') {
+        await ensureExplanationColumn(sql);
         const url = new URL(request.url);
         const status = url.searchParams.get('status') || 'open';
         const statusFilter = status !== 'All' ? status : null;
@@ -1473,7 +1616,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           SELECT
             f.id AS flag_id, f.question_id, f.reasons, f.note, f.status AS flag_status, f.created_at,
             q.source_file, q.subject, q.question_no, q.question, q.unit, q.difficulty,
-            q.option_1, q.option_2, q.option_3, q.option_4, q.correct_answer, q.is_mcq
+            q.option_1, q.option_2, q.option_3, q.option_4, q.correct_answer, q.explanation, q.is_mcq
           FROM public.question_flags f
           JOIN public.questions q ON q.id = f.question_id
           WHERE (${statusFilter}::text IS NULL OR f.status = ${statusFilter})
@@ -1485,6 +1628,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
       const flagPatchMatch = route.match(/^\/admin\/flags\/([0-9a-f-]{36})$/i);
       if (method === 'PATCH' && flagPatchMatch) {
+        await ensureExplanationColumn(sql);
         const flagId = flagPatchMatch[1];
         const body = await readJson<{
           action?: 'resolve' | 'dismiss';
@@ -1498,6 +1642,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             option_3: string;
             option_4: string;
             correct_answer: string;
+            explanation?: string;
             is_mcq: boolean;
           };
         }>();
@@ -1516,6 +1661,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
               option_3 = ${fx.option_3},
               option_4 = ${fx.option_4},
               correct_answer = ${fx.correct_answer.trim() || 'Unknown'},
+              explanation = ${typeof fx.explanation === 'string' ? fx.explanation.trim() : ''},
               is_mcq = ${Boolean(fx.is_mcq)}
             WHERE id = ${fx.question_id}
           `;

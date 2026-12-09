@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowLeft, BookOpen, Download, FileCheck2 } from 'lucide-react';
+import { ArrowLeft, BookOpen, Download, FileCheck2, Loader2, Sparkles } from 'lucide-react';
 import type { ReviewRow, StudentProfile, TestAttempt } from '../types';
 import { apiRequest, formatDuration, resolveOptionImageUrl } from '../lib/api';
 import { downloadQuestionBookletPdf } from '../lib/pdfBooklet';
@@ -25,17 +25,59 @@ export const ScoreReviewView: React.FC<ScoreViewProps> = ({
   onBookletStamped,
 }) => {
   const [pdfBusy, setPdfBusy] = useState<'answer' | 'practice' | null>(null);
+  const [explanations, setExplanations] = useState<Record<string, string>>(() => {
+    const initial: Record<string, string> = {};
+    for (const r of rows) {
+      if (r.question.explanation && r.question.explanation.trim()) {
+        initial[r.question.id] = r.question.explanation.trim();
+      }
+    }
+    return initial;
+  });
+  const [explainingId, setExplainingId] = useState<string | null>(null);
+  const [explainErrors, setExplainErrors] = useState<Record<string, string>>({});
+
   const fullMarks = Math.max(1, Number(attempt.full_marks || 1));
   const obtained = Number(attempt.marks_obtained || 0);
   const pct = ((obtained / fullMarks) * 100).toFixed(1);
 
+  const handleExplain = async (questionId: string) => {
+    setExplainingId(questionId);
+    setExplainErrors((prev) => {
+      const next = { ...prev };
+      delete next[questionId];
+      return next;
+    });
+    try {
+      const res = await apiRequest<{ explanation: string; cached?: boolean }>(
+        `/api/student/questions/${questionId}/explain`,
+        { method: 'POST', auth: 'student' }
+      );
+      setExplanations((prev) => ({ ...prev, [questionId]: res.explanation }));
+    } catch (err) {
+      setExplainErrors((prev) => ({
+        ...prev,
+        [questionId]: err instanceof Error ? err.message : 'Unable to load solution right now.',
+      }));
+    } finally {
+      setExplainingId(null);
+    }
+  };
+
   const handleDownloadPdf = async (practiceMode: boolean) => {
     setPdfBusy(practiceMode ? 'practice' : 'answer');
     try {
+      const enrichedRows = rows.map((r) => ({
+        ...r,
+        question: {
+          ...r.question,
+          explanation: explanations[r.question.id] ?? r.question.explanation ?? '',
+        },
+      }));
       await downloadQuestionBookletPdf({
         studentName: student.full_name,
         attempt,
-        reviewRows: rows,
+        reviewRows: enrichedRows,
         practiceMode,
         cloudinaryCloudName,
       });
@@ -187,11 +229,61 @@ export const ScoreReviewView: React.FC<ScoreViewProps> = ({
                 })}
               </div>
 
-              <div className="text-xs font-semibold text-slate-600 pt-1">
-                Your Choice: <span className="font-mono text-slate-900">{r.selected ? `(${r.selected})` : 'Unattempted'}</span>
-                {' • '}
-                Correct Answer: <span className="font-mono text-emerald-700">({r.correct})</span>
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+                <div className="text-xs font-semibold text-slate-600">
+                  Your Choice:{' '}
+                  <span className="font-mono text-slate-900">{r.selected ? `(${r.selected})` : 'Unattempted'}</span>
+                  {' • '}
+                  Correct Answer: <span className="font-mono text-emerald-700">({r.correct})</span>
+                </div>
+
+                {r.status !== 'correct' && !explanations[r.question.id] && (
+                  <button
+                    type="button"
+                    disabled={explainingId !== null}
+                    onClick={() => handleExplain(r.question.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 disabled:opacity-60 text-[#1351B4] text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    {explainingId === r.question.id ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Explaining…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Explain Solution</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
+
+              {explainErrors[r.question.id] && (
+                <div className="px-3.5 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800">
+                  {explainErrors[r.question.id]}
+                </div>
+              )}
+
+              {explanations[r.question.id] && (
+                <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#1351B4]">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Step-by-Step Solution</span>
+                  </div>
+                  <div className="text-xs sm:text-sm text-slate-800 leading-relaxed space-y-1.5">
+                    {explanations[r.question.id]
+                      .split(/\n+/)
+                      .map((line) => line.trim())
+                      .filter(Boolean)
+                      .map((line, lIdx) => (
+                        <p key={lIdx}>
+                          <MathText text={line} />
+                        </p>
+                      ))}
+                  </div>
+                </div>
+              )}
             </div>
           );
         })}

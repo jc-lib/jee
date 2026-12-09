@@ -282,6 +282,17 @@ export async function downloadQuestionBookletPdf(options: {
     doc.text(vLines, margin, y + 1);
     y += vLines.length * 5 + 2;
 
+    const explText = !practiceMode ? String(q.explanation || '').trim() : '';
+    if (explText) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(30, 58, 138);
+      const explLines = doc.splitTextToSize(cleanLatexForPdf(`Solution: ${explText}`), usableW);
+      ensureSpace(explLines.length * 4.6 + 4);
+      doc.text(explLines, margin, y + 0.5);
+      y += explLines.length * 4.5 + 2;
+    }
+
     doc.setDrawColor(226, 232, 240);
     doc.line(margin, y, pageWidth - margin, y);
     y += 5.5;

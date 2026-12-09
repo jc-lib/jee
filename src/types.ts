@@ -58,9 +58,12 @@ export interface TestQuestion {
   option_3: string;
   option_4: string;
   correct_answer?: string;
+  explanation?: string;
   difficulty?: 'Easy' | 'Medium' | 'Hard';
   is_mcq?: boolean;
 }
+
+export type ExamQuestion = TestQuestion;
 
 export interface ReviewRow {
   question: TestQuestion;
@@ -113,5 +116,6 @@ export interface FlaggedItem {
   option_3: string;
   option_4: string;
   correct_answer: string;
+  explanation?: string;
   is_mcq: boolean;
 }

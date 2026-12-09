@@ -342,6 +342,7 @@ export const AdminConsole: React.FC = () => {
           option_3: String(r['option 3'] || r.option_3 || '').trim(),
           option_4: String(r['option 4'] || r.option_4 || '').trim(),
           correct_answer: String(r.correct_answer || '').trim() || 'Unknown',
+          explanation: String(r.explanation || r.Explanation || r.solution || r.Solution || '').trim(),
           csv_difficulty: String(r.difficulty || '').trim(),
           csv_unit: String(r.unit || '').trim(),
         };
@@ -365,6 +366,7 @@ export const AdminConsole: React.FC = () => {
           option_3: r.option_3,
           option_4: r.option_4,
           correct_answer: r.correct_answer,
+          explanation: r.explanation,
           is_mcq: isValidMcq(r),
         };
       });
@@ -431,6 +433,7 @@ export const AdminConsole: React.FC = () => {
           'option 3': q.option_3,
           'option 4': q.option_4,
           correct_answer: q.correct_answer || 'Unknown',
+          explanation: q.explanation || '',
           is_mcq: q.is_mcq ? 'true' : 'false',
         }))
       );
@@ -1070,6 +1073,25 @@ export const AdminConsole: React.FC = () => {
                       })}
                     </div>
 
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Explanation / Step-by-Step Solution (optional — supports $...$ LaTeX)
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={draft.explanation || ''}
+                        onChange={(e) => setField('explanation', e.target.value)}
+                        placeholder="Add or edit the step-by-step explanation shown to students after submission…"
+                        className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                      {draft.explanation && (
+                        <div className="mt-2 p-3 rounded-lg bg-blue-50/50 border border-blue-200 text-xs text-slate-800">
+                          <div className="text-[11px] font-semibold text-blue-700 mb-1">Explanation Preview:</div>
+                          <MathText text={draft.explanation} />
+                        </div>
+                      )}
+                    </div>
+
                     <div className="flex items-center gap-2.5">
                       <button
                         type="button"
@@ -1089,6 +1111,7 @@ export const AdminConsole: React.FC = () => {
                                 option_3: draft.option_3,
                                 option_4: draft.option_4,
                                 correct_answer: draft.correct_answer,
+                                explanation: draft.explanation || '',
                                 is_mcq: draft.is_mcq,
                               },
                             },
