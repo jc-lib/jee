@@ -49,7 +49,7 @@ export async function extractSyllabusText(file: File): Promise<string> {
 export function stripUnitNumber(unitName: string): string {
   const cleaned = String(unitName || '')
     .trim()
-    .replace(/^(?:unit\s*[-–]?\s*(?:\d+|[ivxlcdm]+)|chapter\s*\d+|\d{1,2})\s*[:.\-–]+\s*/i, '');
+    .replace(/^(?:units?\s*[-–]?\s*(?:\d+|[ivxlcdm]+)|chapter\s*\d+|\d{1,2})\s*[:.\-–]+\s*/i, '');
   return cleaned.replace(/\s+/g, ' ').replace(/^[\s:\-–.]+|[\s:\-–.]+$/g, '');
 }
 
@@ -76,6 +76,14 @@ function formatUnitTitle(raw: string): string {
       })
       .join(' ');
   }
+
+  // Normalize known official NTA syllabus typos & block-element spacing
+  title = title
+    .replace(/\bIntegral\s+Calculas\b/gi, 'Integral Calculus')
+    .replace(/\bDiffrential\s+Equations\b/gi, 'Differential Equations')
+    .replace(/\bp\s*-\s*Block\b/gi, 'p-Block')
+    .replace(/\bd\s*-\s*and\s+f\s*-\s*Block\b/gi, 'd- and f-Block');
+
   return title;
 }
 
@@ -98,7 +106,7 @@ export function parseSyllabusDocument(rawText: string): SyllabusUnit[] {
     .map((ln) => ln.replace(/\s+/g, ' ').trim())
     .filter(Boolean);
 
-  const hasExplicitUnits = /\bunit\s*[-–]?\s*(?:\d+|[ivxlcdm]+)\b/i.test(rawText);
+  const hasExplicitUnits = /\bunits?\s*[-–]?\s*(?:\d+|[ivxlcdm]+)\b/i.test(rawText);
 
   let currentSubject: SubjectName = 'Physics';
   let inPaper2 = false;
@@ -108,7 +116,7 @@ export function parseSyllabusDocument(rawText: string): SyllabusUnit[] {
 
   const paper2StopRe = /\b(?:paper\s*[-–]?\s*2[ab]?|b\.?\s*arch|b\.?\s*planning|aptitude\s+test|drawing\s+test|general\s+awareness|social\s+sciences|thinking\s+skills)\b/i;
   const paper1ResumeRe = /\b(?:paper\s*[-–]?\s*1|b\.?\s*e\.?\s*\/\s*b\.?\s*tech)\b/i;
-  const unitPrefixRe = /^unit\s*[-–]?\s*(?:\d+|[ivxlcdm]+)\s*[:.\-–]?\s*(.*)$/i;
+  const unitPrefixRe = /^units?\s*[-–]?\s*(?:\d+|[ivxlcdm]+)\s*[:.\-–]?\s*(.*)$/i;
   const numberedChapterRe = /^(?:chapter\s*)?\d{1,2}\.\s+([A-Z][A-Za-z0-9 ,&\-()/]+)$/;
   const subjectHeaderRe = /^(?:(?:syllabus\s+for\s+jee\s*\(main\)\s*[-–:]?\s*)?(?:part\s*[-–]?\s*(?:[abc]|i{1,3}|1|2|3)\s*[-–:]?\s*)?(?:section\s*[-–]?\s*(?:[abc]|1|2|3)\s*[-–:]?\s*)?)(physics|chemistry|mathematics|maths)\b/i;
 
@@ -138,7 +146,7 @@ export function parseSyllabusDocument(rawText: string): SyllabusUnit[] {
     if (inPaper2) continue;
 
     const inlineSub = ln.match(
-      /^(?:part\s*[-–]?\s*(?:[abc]|i{1,3}|1|2|3)\s*[-–:]?\s*)?(physics|chemistry|mathematics|maths)\s+(unit\s*[-–]?\s*(?:\d+|[ivxlcdm]+)\b.*)$/i
+      /^(?:part\s*[-–]?\s*(?:[abc]|i{1,3}|1|2|3)\s*[-–:]?\s*)?(physics|chemistry|mathematics|maths)\s+(units?\s*[-–]?\s*(?:\d+|[ivxlcdm]+)\b.*)$/i
     );
     if (inlineSub) {
       flushUnit();
@@ -338,8 +346,8 @@ const DOMAIN_SIGNAL_RULES: DomainSignalRule[] = [
   { subject: 'Mathematics', unitNamePattern: /binomial\s+theorem/i, pattern: /\b(?:binomial\s+(?:expansion|theorem|coefficient)|term\s+independent\s+of|middle\s+term\s+in\s+the\s+expansion|coefficient\s+of\s+x\^|remainder\s+(?:is|when).*divided\s+by|divided\s+by.*remainder)\b/i, weight: 0.95 },
   { subject: 'Mathematics', unitNamePattern: /sequence\s+and\s+series/i, pattern: /\b(?:arithmetic\s+progression|geometric\s+progression|harmonic\s+progression|\bA\.?P\.?\b|\bG\.?P\.?\b|\bH\.?P\.?\b|\bA\.?M\.?\b|\bG\.?M\.?\b|sum\s+to\s+infinity|sum\s+of\s+(?:first\s+)?n\s+terms|n\^?\{?th\}?\s+term|telescoping\s+series)\b|\\sum_/i, weight: 0.9 },
   { subject: 'Mathematics', unitNamePattern: /limit.*continuity|differentiability/i, pattern: /\\lim_|\b(?:limit\s+as|continuous\s+at|discontinuous|differentiable\s+at|non-?differentiable|derivative\s+of|rolle'?s?\s+theorem|lagrange'?s?\s+mean\s+value|l'?hopital|local\s+maxima|local\s+minima|point\s+of\s+inflection|strictly\s+increasing|strictly\s+decreasing|monotonically|rate\s+of\s+change|tangent\s+and\s+normal\s+to\s+the\s+curve|subtangent)\b|f'\(x\)|f''\(x\)|\\frac\{d\^?2?y?\}\{dx\^?2?\}/i, weight: 1.0 },
-  { subject: 'Mathematics', unitNamePattern: /integral\s+calculus/i, pattern: /\\int\b|\\int_|\b(?:integral\s+of|integration|antiderivative|definite\s+integral|indefinite\s+integral|area\s+bounded\s+by|area\s+enclosed\s+by|area\s+of\s+the\s+region|leibnitz'?s?\s+rule|limit\s+of\s+a\s+sum)\b/i, weight: 1.05 },
-  { subject: 'Mathematics', unitNamePattern: /differential\s+equations/i, pattern: /\b(?:differential\s+equation|order\s+and\s+degree|integrating\s+factor|homogeneous\s+differential|variable\s+separable|orthogonal\s+trajectory|general\s+solution\s+of.*dy|particular\s+solution.*dy)\b/i, weight: 1.05 },
+  { subject: 'Mathematics', unitNamePattern: /integral\s+calcul[au]s/i, pattern: /\\int\b|\\int_|\b(?:integral\s+of|integration|antiderivative|definite\s+integral|indefinite\s+integral|area\s+bounded\s+by|area\s+enclosed\s+by|area\s+of\s+the\s+region|leibnitz'?s?\s+rule|limit\s+of\s+a\s+sum)\b/i, weight: 1.05 },
+  { subject: 'Mathematics', unitNamePattern: /diff(?:e)?rential\s+equations/i, pattern: /\b(?:differential\s+equation|order\s+and\s+degree|integrating\s+factor|homogeneous\s+differential|variable\s+separable|orthogonal\s+trajectory|general\s+solution\s+of.*dy|particular\s+solution.*dy)\b/i, weight: 1.05 },
   { subject: 'Mathematics', unitNamePattern: /co-?ordinate\s+geometry/i, pattern: /\b(?:straight\s+line|point\s+of\s+intersection\s+of\s+the\s+lines|slope\s+of\s+the\s+line|pair\s+of\s+straight\s+lines|circle\s+passing\s+through|radical\s+axis|common\s+chord|director\s+circle|parabola|ellipse|hyperbola|latus\s+rectum|directrix|eccentricity|foci\s+of|focus\s+of|asymptote|conic\s+section|locus\s+of|centroid|orthocentre|circumcentre|incentre|section\s+formula|collinear\s+points)\b/i, weight: 0.95 },
   { subject: 'Mathematics', unitNamePattern: /three\s+dimensional|3d/i, pattern: /\b(?:direction\s+cosines|direction\s+ratios|skew\s+lines|shortest\s+distance\s+between\s+the\s+lines|equation\s+of\s+the\s+plane|foot\s+of\s+the\s+perpendicular.*plane|image\s+of\s+the\s+point.*plane|line\s+of\s+intersection\s+of\s+two\s+planes|coplanar\s+lines|angle\s+between\s+the\s+line\s+and\s+the\s+plane)\b/i, weight: 0.95 },
   { subject: 'Mathematics', unitNamePattern: /vector\s+algebra/i, pattern: /\\vec\{|\\overrightarrow\{|\\hat\{[ijk]\}|\b(?:unit\s+vector|position\s+vector|scalar\s+triple\s+product|vector\s+triple\s+product|dot\s+product|cross\s+product|coplanar\s+vectors|projection\s+of\s+(?:the\s+)?vector|parallelepiped|tetrahedron\s+volume)\b/i, weight: 0.95 },

@@ -627,7 +627,7 @@ export const AdminConsole: React.FC = () => {
               type="file"
               accept=".pdf,.txt"
               onChange={(e) => setSylFile(e.target.files?.[0] || null)}
-              className="block text-xs text-slate-700"
+              className="block w-full max-w-md text-xs text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border file:border-blue-300 file:bg-blue-50 file:text-blue-700 file:font-semibold hover:file:bg-blue-100 file:cursor-pointer cursor-pointer"
             />
             <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-blue-50 border border-blue-400 text-xs font-semibold text-slate-800 cursor-pointer">
               <input
@@ -695,7 +695,7 @@ export const AdminConsole: React.FC = () => {
               multiple
               accept=".zip,.png,.jpg,.jpeg"
               onChange={(e) => setImgFiles(e.target.files)}
-              className="block text-xs text-slate-700"
+              className="block w-full max-w-md text-xs text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border file:border-blue-300 file:bg-blue-50 file:text-blue-700 file:font-semibold hover:file:bg-blue-100 file:cursor-pointer cursor-pointer"
             />
             <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-blue-50 border border-blue-400 text-xs font-semibold text-slate-800 cursor-pointer">
               <input
@@ -752,7 +752,7 @@ export const AdminConsole: React.FC = () => {
               type="file"
               accept=".csv"
               onChange={(e) => setCsvFile(e.target.files?.[0] || null)}
-              className="block text-xs text-slate-700"
+              className="block w-full max-w-md text-xs text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border file:border-blue-300 file:bg-blue-50 file:text-blue-700 file:font-semibold hover:file:bg-blue-100 file:cursor-pointer cursor-pointer"
             />
             <div>
               <button

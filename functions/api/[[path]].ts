@@ -323,7 +323,7 @@ async function verifyGoogleIdToken(
 function stripUnitNumber(unitName: string): string {
   const cleaned = (unitName || '')
     .trim()
-    .replace(/^(?:unit\s*[-–]?\s*(?:\d+|[ivxlcdm]+)|chapter\s*\d+|\d{1,2})\s*[:.\-–]+\s*/i, '');
+    .replace(/^(?:units?\s*[-–]?\s*(?:\d+|[ivxlcdm]+)|chapter\s*\d+|\d{1,2})\s*[:.\-–]+\s*/i, '');
   return cleaned.replace(/\s+/g, ' ').replace(/^[\s:\-–.]+|[\s:\-–.]+$/g, '') || 'Unmapped';
 }
 
@@ -964,28 +964,59 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         `;
         const attempt = attemptRows[0];
 
-        for (const r of reviewRows) {
+        const answerPayload = reviewRows.map((r) => ({
+          attempt_id: attempt.id,
+          question_id: r.question.id,
+          selected_option: r.selected,
+          correct_answer: r.correct,
+          status: r.status,
+          marks_awarded: r.delta,
+        }));
+        if (answerPayload.length > 0) {
           await sql`
             INSERT INTO public.attempt_answers (
               attempt_id, question_id, selected_option, correct_answer, status, marks_awarded
             )
-            VALUES (
-              ${attempt.id}, ${r.question.id}, ${r.selected}, ${r.correct}, ${r.status}, ${r.delta}
-            )
+            SELECT
+              x.attempt_id, x.question_id, x.selected_option, x.correct_answer, x.status, x.marks_awarded
+            FROM jsonb_to_recordset(${JSON.stringify(answerPayload)}::jsonb)
+              AS x(
+                attempt_id uuid,
+                question_id uuid,
+                selected_option text,
+                correct_answer text,
+                status text,
+                marks_awarded integer
+              )
           `;
         }
 
-        let flaggedCount = 0;
+        const flagPayload: Array<{
+          question_id: string;
+          student_id: string;
+          attempt_id: string;
+          reasons: string;
+        }> = [];
         for (const [qid, reasons] of Object.entries(flags)) {
           if (!qMap.has(qid) || !Array.isArray(reasons) || reasons.length === 0) continue;
           const cleanReasons = reasons.map((r) => String(r).trim()).filter(Boolean).join(', ');
           if (!cleanReasons) continue;
+          flagPayload.push({
+            question_id: qid,
+            student_id: session.sub,
+            attempt_id: attempt.id,
+            reasons: cleanReasons,
+          });
+        }
+        if (flagPayload.length > 0) {
           await sql`
             INSERT INTO public.question_flags (question_id, student_id, attempt_id, reasons, note, status)
-            VALUES (${qid}, ${session.sub}, ${attempt.id}, ${cleanReasons}, '', 'open')
+            SELECT x.question_id, x.student_id, x.attempt_id, x.reasons, '', 'open'
+            FROM jsonb_to_recordset(${JSON.stringify(flagPayload)}::jsonb)
+              AS x(question_id uuid, student_id uuid, attempt_id uuid, reasons text)
           `;
-          flaggedCount += 1;
         }
+        const flaggedCount = flagPayload.length;
 
         return jsonResponse({ attempt, rows: reviewRows, flaggedCount }, 201, cors);
       }
@@ -1090,22 +1121,45 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           await sql`DELETE FROM public.syllabus_units`;
         }
         const sourceFile = (body.sourceFile || 'syllabus.txt').slice(0, 200);
+        const unitMap = new Map<
+          string,
+          { subject: string; unit_name: string; keywords: string[]; source_file: string }
+        >();
         for (const u of units) {
           if (!SUBJECTS.includes(u.subject as (typeof SUBJECTS)[number])) continue;
           const cleanName = stripUnitNumber(u.unit_name);
-          const kws = Array.isArray(u.keywords) ? u.keywords.slice(0, 60) : [];
-          await sql`
-            INSERT INTO public.syllabus_units (subject, unit_name, keywords, source_file)
-            VALUES (${u.subject}, ${cleanName}, ${kws}, ${sourceFile})
-            ON CONFLICT (subject, unit_name)
-            DO UPDATE SET keywords = EXCLUDED.keywords, source_file = EXCLUDED.source_file
-          `;
+          if (!cleanName || cleanName === 'Unmapped') continue;
+          const kws = Array.isArray(u.keywords)
+            ? u.keywords.map((k) => String(k)).filter(Boolean).slice(0, 60)
+            : [];
+          unitMap.set(`${u.subject}::${cleanName}`, {
+            subject: u.subject,
+            unit_name: cleanName,
+            keywords: kws,
+            source_file: sourceFile,
+          });
+        }
+        const cleanUnits = Array.from(unitMap.values());
+        if (cleanUnits.length === 0) {
+          return jsonResponse({ error: 'No valid Physics/Chemistry/Mathematics units found.' }, 400, cors);
         }
         await sql`
-          INSERT INTO public.admin_uploads (upload_type, file_name, storage_path, rows_processed)
-          VALUES ('syllabus', ${sourceFile}, 'neon:syllabus_units', ${units.length})
+          INSERT INTO public.syllabus_units (subject, unit_name, keywords, source_file)
+          SELECT
+            x.subject,
+            x.unit_name,
+            COALESCE(ARRAY(SELECT jsonb_array_elements_text(x.keywords)), '{}'::text[]),
+            x.source_file
+          FROM jsonb_to_recordset(${JSON.stringify(cleanUnits)}::jsonb)
+            AS x(subject text, unit_name text, keywords jsonb, source_file text)
+          ON CONFLICT (subject, unit_name)
+          DO UPDATE SET keywords = EXCLUDED.keywords, source_file = EXCLUDED.source_file
         `;
-        return jsonResponse({ ok: true, count: units.length }, 200, cors);
+        await sql`
+          INSERT INTO public.admin_uploads (upload_type, file_name, storage_path, rows_processed)
+          VALUES ('syllabus', ${sourceFile}, 'neon:syllabus_units', ${cleanUnits.length})
+        `;
+        return jsonResponse({ ok: true, count: cleanUnits.length }, 200, cors);
       }
 
       // --- Cloudinary Signed Upload & Existing Image List (Zero Credit Card) ---
@@ -1219,7 +1273,24 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           return `[Image: https://res.cloudinary.com/${cloudName}/image/upload/jee_option_images/${stem}]`;
         };
 
-        let processed = 0;
+        const dedupMap = new Map<
+          string,
+          {
+            source_file: string;
+            subject: string;
+            question_no: string;
+            question: string;
+            unit: string;
+            difficulty: string;
+            option_1: string;
+            option_2: string;
+            option_3: string;
+            option_4: string;
+            correct_answer: string;
+            is_mcq: boolean;
+            content_hash: string;
+          }
+        >();
         for (const r of rows) {
           const subject = SUBJECTS.includes(r.subject as (typeof SUBJECTS)[number]) ? r.subject : 'Physics';
           const difficulty = r.difficulty === 'Easy' || r.difficulty === 'Hard' ? r.difficulty : 'Medium';
@@ -1230,19 +1301,52 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           const normRaw = `${subject}|${r.question || ''}|${r.option_1 || ''}|${r.option_2 || ''}|${r.option_3 || ''}|${r.option_4 || ''}`
             .toLowerCase()
             .replace(/\s+/g, '');
-          const cHash = r.content_hash || (await sha256Hex(normRaw));
+          const cHash = (r.content_hash || '').trim() || (await sha256Hex(normRaw));
           const unitClean = stripUnitNumber(r.unit || 'Unmapped');
 
+          dedupMap.set(cHash, {
+            source_file: r.source_file || 'upload.csv',
+            subject,
+            question_no: String(r.question_no || ''),
+            question: r.question || '',
+            unit: unitClean,
+            difficulty,
+            option_1: o1,
+            option_2: o2,
+            option_3: o3,
+            option_4: o4,
+            correct_answer: String(r.correct_answer || 'Unknown').trim() || 'Unknown',
+            is_mcq: Boolean(r.is_mcq),
+            content_hash: cHash,
+          });
+        }
+
+        const cleanRows = Array.from(dedupMap.values());
+        if (cleanRows.length > 0) {
           await sql`
             INSERT INTO public.questions (
               source_file, subject, question_no, question, unit, difficulty,
               option_1, option_2, option_3, option_4, correct_answer, is_mcq, content_hash
             )
-            VALUES (
-              ${r.source_file || 'upload.csv'}, ${subject}, ${String(r.question_no || '')}, ${r.question || ''},
-              ${unitClean}, ${difficulty}, ${o1}, ${o2}, ${o3}, ${o4},
-              ${String(r.correct_answer || 'Unknown').trim() || 'Unknown'}, ${Boolean(r.is_mcq)}, ${cHash}
-            )
+            SELECT
+              x.source_file, x.subject, x.question_no, x.question, x.unit, x.difficulty,
+              x.option_1, x.option_2, x.option_3, x.option_4, x.correct_answer, x.is_mcq, x.content_hash
+            FROM jsonb_to_recordset(${JSON.stringify(cleanRows)}::jsonb)
+              AS x(
+                source_file text,
+                subject text,
+                question_no text,
+                question text,
+                unit text,
+                difficulty text,
+                option_1 text,
+                option_2 text,
+                option_3 text,
+                option_4 text,
+                correct_answer text,
+                is_mcq boolean,
+                content_hash text
+              )
             ON CONFLICT (content_hash) DO UPDATE SET
               unit = EXCLUDED.unit,
               difficulty = EXCLUDED.difficulty,
@@ -1253,9 +1357,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
               correct_answer = EXCLUDED.correct_answer,
               is_mcq = EXCLUDED.is_mcq
           `;
-          processed += 1;
         }
-        return jsonResponse({ ok: true, processed }, 200, cors);
+        return jsonResponse({ ok: true, processed: cleanRows.length }, 200, cors);
       }
 
       if (method === 'GET' && route === '/admin/questions') {
@@ -1308,13 +1411,23 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       if (method === 'POST' && route === '/admin/questions/remap') {
         const body = await readJson<{ updates?: Array<{ id: string; unit: string }> }>();
         const updates = Array.isArray(body.updates) ? body.updates : [];
-        let changed = 0;
+        const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const updateMap = new Map<string, { id: string; unit: string }>();
         for (const item of updates) {
-          if (!item.id || !item.unit) continue;
-          await sql`UPDATE public.questions SET unit = ${stripUnitNumber(item.unit)} WHERE id = ${item.id}`;
-          changed += 1;
+          if (!item.id || !item.unit || !uuidRe.test(item.id)) continue;
+          updateMap.set(item.id, { id: item.id, unit: stripUnitNumber(item.unit) });
         }
-        return jsonResponse({ ok: true, changed }, 200, cors);
+        const cleanUpdates = Array.from(updateMap.values());
+        if (cleanUpdates.length > 0) {
+          await sql`
+            UPDATE public.questions AS q
+            SET unit = v.unit
+            FROM jsonb_to_recordset(${JSON.stringify(cleanUpdates)}::jsonb)
+              AS v(id uuid, unit text)
+            WHERE q.id = v.id
+          `;
+        }
+        return jsonResponse({ ok: true, changed: cleanUpdates.length }, 200, cors);
       }
 
       const qPatchMatch = route.match(/^\/admin\/questions\/([0-9a-f-]{36})$/i);
