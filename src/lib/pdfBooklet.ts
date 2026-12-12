@@ -119,6 +119,7 @@ export function cleanLatexForPdf(input: string): string {
   for (const [k, v] of tokens) {
     s = s.split(k).join(v);
   }
+  s = s.replace(/\*\*([^*]+)\*\*/g, '$1');
   s = s.replace(/\$/g, '');
   for (const [k, v] of Object.entries(UNICODE_ASCII_MAP)) {
     s = s.split(k).join(v);
@@ -142,6 +143,48 @@ async function fetchImageDataUrl(url: string): Promise<string | null> {
   }
 }
 
+async function fetchBrandLogoDataUrl(): Promise<string | null> {
+  const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
+  const candidates = [`${base}/jee-mock-emblem.png?v=2`, '/jee-mock-emblem.png?v=2'];
+  for (const url of candidates) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) continue;
+      const blob = await res.blob();
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('read failed'));
+        reader.readAsDataURL(blob);
+      });
+      if (dataUrl.startsWith('data:image/')) return dataUrl;
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
+function formatOptedChapters(attempt: TestAttempt, reviewRows: ReviewRow[]): string {
+  const stripPrefix = (u: string) => u.replace(/^UNIT\s*\d+\s*[:.\-\s]+/i, '').trim();
+  const rawUnits = String(attempt.units_covered || '')
+    .split(',')
+    .map((u) => stripPrefix(u))
+    .filter(Boolean);
+
+  const uniqueUnits = Array.from(
+    new Set(
+      rawUnits.length > 0
+        ? rawUnits
+        : reviewRows.map((r) => stripPrefix(String(r.question.unit || ''))).filter(Boolean)
+    )
+  );
+
+  if (uniqueUnits.length === 0) return '';
+  if (uniqueUnits.length >= 45) return `All Chapters (${uniqueUnits.length} Units - Full Syllabus)`;
+  return uniqueUnits.join(', ');
+}
+
 export async function downloadQuestionBookletPdf(options: {
   studentName: string;
   attempt: TestAttempt;
@@ -163,46 +206,129 @@ export async function downloadQuestionBookletPdf(options: {
   const dtStr = String(attempt.test_date || '').slice(0, 16).replace('T', ' ');
   const dateOnly = String(attempt.test_date || '').slice(0, 10) || 'test';
 
-  // Visually distinct header block for Practice Mode vs Answer & Revision Mode
-  if (practiceMode) {
-    doc.setFillColor(254, 243, 199); // Soft Warm Amber
-    doc.rect(margin, 10, usableW, 33, 'F');
-    doc.setTextColor(180, 83, 9); // Deep Amber
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13.5);
-    doc.text('JEE Main Mock Test - Practice Booklet (Answers Hidden)', margin + 4, 17);
-    doc.setFontSize(9);
-    doc.text('Mode: Practice Booklet - Correct answers hidden for wrong & unattempted questions', margin + 4, 23);
-  } else {
-    doc.setFillColor(239, 246, 255); // Soft Royal Blue
-    doc.rect(margin, 10, usableW, 33, 'F');
-    doc.setTextColor(30, 58, 138); // Deep Blue
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13.5);
-    doc.text('JEE Main Mock Test - Answer & Revision Booklet', margin + 4, 17);
-    doc.setFontSize(9);
-    doc.text('Mode: Answer & Revision Booklet - Complete answer keys shown', margin + 4, 23);
-  }
+  const logoDataUrl = await fetchBrandLogoDataUrl();
+  const chaptersText = formatOptedChapters(attempt, reviewRows);
 
-  doc.setTextColor(51, 65, 85);
+  // Pre-calculate wrapped metadata lines so header banner height adapts cleanly to any number of chapters
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.text(
+  doc.setFontSize(9.2);
+  const metaTextW = usableW - 8;
+  const studentLine = doc.splitTextToSize(
     cleanLatexForPdf(`Student: ${studentName}  |  Date: ${dtStr}  |  Subjects: ${attempt.subjects_covered}`),
-    margin + 4,
-    30
+    metaTextW
   );
-  doc.text(
+  const chapterLines = chaptersText
+    ? doc.splitTextToSize(cleanLatexForPdf(`Chapters Opted: ${chaptersText}`), metaTextW)
+    : [];
+  const scoreLines = doc.splitTextToSize(
     cleanLatexForPdf(
       `Score: ${obtained}/${fullMarks} (${pct}%)  |  Correct: ${attempt.correct_count}  |  Wrong: ${attempt.wrong_count}  |  Skipped: ${attempt.skipped_count}  |  Time: ${formatDuration(attempt.time_taken_sec)} / ${formatDuration(attempt.total_allotted_sec)}`
     ),
-    margin + 4,
-    36.5
+    metaTextW
   );
 
-  let y = 50;
+  const brandBlockH = 22;
+  const metaBlockH =
+    studentLine.length * 4.5 +
+    (chapterLines.length > 0 ? chapterLines.length * 4.5 + 1.2 : 0) +
+    scoreLines.length * 4.5 +
+    5;
+  const headerTop = 10;
+  const headerH = brandBlockH + metaBlockH;
+
+  // Visually distinct header card for Practice Mode vs Answer & Revision Mode
+  if (practiceMode) {
+    doc.setFillColor(254, 243, 199); // Soft Warm Amber
+    doc.setDrawColor(245, 158, 11);
+  } else {
+    doc.setFillColor(239, 246, 255); // Soft Royal Blue
+    doc.setDrawColor(147, 197, 253);
+  }
+  doc.roundedRect(margin, headerTop, usableW, headerH, 2.5, 2.5, 'FD');
+
+  // Top Brand Row: Circular Logo + JEE Mock Brand Name + Booklet Title
+  const logoSize = 16;
+  const logoX = margin + 4;
+  const logoY = headerTop + 3;
+  const titleX = logoDataUrl ? logoX + logoSize + 4 : margin + 4;
+
+  if (logoDataUrl) {
+    // Crisp white circle backing behind the circular emblem
+    doc.setFillColor(255, 255, 255);
+    doc.circle(logoX + logoSize / 2, logoY + logoSize / 2, logoSize / 2 + 0.6, 'F');
+    try {
+      doc.addImage(logoDataUrl, 'PNG', logoX, logoY, logoSize, logoSize);
+    } catch {
+      // ignore if image decode fails
+    }
+  }
+
+  // Brand Name + Tagline
+  if (practiceMode) {
+    doc.setTextColor(146, 64, 14); // Deep Amber
+  } else {
+    doc.setTextColor(13, 39, 84); // Deep Navy (#0D2754)
+  }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13.5);
+  doc.text('JEE Mock', titleX, headerTop + 8.5);
+  const brandW = doc.getTextWidth('JEE Mock');
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text('|  Joint Entrance Mock Test', titleX + brandW + 2.5, headerTop + 8.5);
+
+  // Booklet Title & Mode Subtitle
+  if (practiceMode) {
+    doc.setTextColor(180, 83, 9);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text('Practice Booklet (Answers Hidden)', titleX, headerTop + 14.2);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.text('Mode: Correct answers hidden for wrong & unattempted questions', titleX, headerTop + 19);
+  } else {
+    doc.setTextColor(30, 58, 138);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text('Answer & Revision Booklet', titleX, headerTop + 14.2);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.text('Mode: Complete answer keys & step-by-step solutions shown', titleX, headerTop + 19);
+  }
+
+  // Subtle divider separating brand row from test metadata
+  const divY = headerTop + brandBlockH;
+  if (practiceMode) {
+    doc.setDrawColor(251, 191, 36);
+  } else {
+    doc.setDrawColor(191, 219, 254);
+  }
+  doc.line(margin + 4, divY, margin + usableW - 4, divY);
+
+  // Test Metadata (Student, Date, Subjects, Chapters Opted, Score)
+  let metaY = divY + 5;
+  doc.setTextColor(51, 65, 85);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.2);
+  doc.text(studentLine, margin + 4, metaY);
+  metaY += studentLine.length * 4.5 + 1.2;
+
+  if (chapterLines.length > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(30, 41, 59);
+    doc.text(chapterLines, margin + 4, metaY);
+    metaY += chapterLines.length * 4.5 + 1.2;
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(51, 65, 85);
+  }
+
+  doc.text(scoreLines, margin + 4, metaY);
+
+  let y = headerTop + headerH + 7;
   const ensureSpace = (neededMm: number) => {
-    if (y + neededMm > pageHeight - 15) {
+    if (y + neededMm > pageHeight - 17) {
       doc.addPage();
       y = 15;
     }
@@ -296,6 +422,19 @@ export async function downloadQuestionBookletPdf(options: {
     doc.setDrawColor(226, 232, 240);
     doc.line(margin, y, pageWidth - margin, y);
     y += 5.5;
+  }
+
+  // Brand footer + page numbers on every page
+  const pageCount = doc.getNumberOfPages();
+  for (let p = 1; p <= pageCount; p++) {
+    doc.setPage(p);
+    doc.setDrawColor(226, 232, 240);
+    doc.line(margin, pageHeight - 11, pageWidth - margin, pageHeight - 11);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text('JEE Mock - Joint Entrance Mock Test', margin, pageHeight - 6.5);
+    doc.text(`Page ${p} of ${pageCount}`, pageWidth - margin, pageHeight - 6.5, { align: 'right' });
   }
 
   const filename = practiceMode

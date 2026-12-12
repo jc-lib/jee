@@ -39,13 +39,95 @@ function balanceBraces(expr: string): string {
  * - Bare trig/log operators in math mode (sin, cos, log -> \sin, \cos, \log)
  * - Unbalanced { } braces
  */
+function extractBraceGroup(s: string, start: number): { content: string; end: number } | null {
+  if (s[start] !== '{') return null;
+  let depth = 0;
+  for (let i = start; i < s.length; i++) {
+    if (s[i] === '{' && s[i - 1] !== '\\') depth += 1;
+    else if (s[i] === '}' && s[i - 1] !== '\\') {
+      depth -= 1;
+      if (depth === 0) return { content: s.slice(start + 1, i), end: i + 1 };
+    }
+  }
+  return null;
+}
+
+function insertDisplacedSqrt(part: string, count: number): string {
+  let p = part.trim();
+  if (count <= 0) return p;
+  if (count === 2 && /^(\d+)\s*([+\-])\s*(\d+)$/.test(p)) {
+    return p.replace(/^(\d+)\s*([+\-])\s*(\d+)$/, '\\sqrt{$1} $2 \\sqrt{$3}');
+  }
+  for (let k = 0; k < count; k++) {
+    if (/(^|[^\d\\^_{}])(\d+)\s+(\d+)(?![\d])/.test(p)) {
+      p = p.replace(/(^|[^\d\\^_{}])(\d+)\s+(\d+)(?![\d])/, '$1$2\\sqrt{$3}');
+    } else if (/i\s+(\d+)/.test(p)) {
+      p = p.replace(/i\s+(\d+)/, 'i\\sqrt{$1}');
+    } else if (/^(-?\s*)(\d+)$/.test(p)) {
+      p = p.replace(/^(-?\s*)(\d+)$/, '$1\\sqrt{$2}');
+    } else if (/^(-?\s*)(\d+)\s*([A-Za-z\\].*)$/.test(p) && !/[+\-]/.test(p.slice(1))) {
+      p = p.replace(/^(-?\s*)(\d+)\s*([A-Za-z\\].*)$/, '$1\\sqrt{$2}$3');
+    } else if (/^(\(?)\s*(-?\s*1)\s*([+\-])\s*(\d+)(\)?)$/.test(p)) {
+      p = p.replace(/^(\(?)\s*(-?\s*1)\s*([+\-])\s*(\d+)(\)?)$/, '$1$2 $3 \\sqrt{$4}$5');
+    } else if (/^(\(?)\s*(\d+)\s*([+\-])\s*1(\)?)$/.test(p)) {
+      p = p.replace(/^(\(?)\s*(\d+)\s*([+\-])\s*1(\)?)$/, '$1\\sqrt{$2} $3 1$4');
+    } else if (/^([a-zA-Z]|\\(?:alpha|beta|gamma|theta|lambda|mu|pi|omega))$/.test(p)) {
+      p = `\\sqrt{${p}}`;
+    } else if (/^(\d+)\s*([+\-])\s+(\d+)$/.test(p)) {
+      p = p.replace(/^(\d+)\s*([+\-])\s+(\d+)$/, '$1 $2 \\sqrt{$3}');
+    } else {
+      p = p.replace(/(\d+)/, '\\sqrt{$1}');
+    }
+  }
+  return p;
+}
+
+function restoreFractionDisplacedSqrts(expr: string): string {
+  let s = expr;
+  let pos = 0;
+  while (pos < s.length) {
+    const idx = s.indexOf('\\frac', pos);
+    if (idx === -1) break;
+    const g1 = extractBraceGroup(s, idx + 5);
+    if (!g1) {
+      pos = idx + 5;
+      continue;
+    }
+    const g2 = extractBraceGroup(s, g1.end);
+    if (!g2) {
+      pos = g1.end;
+      continue;
+    }
+    const rest = s.slice(g2.end);
+    const sqMatch = rest.match(/^((?:\s*[\^_]\{\s*\\sqrt(?:\s*\\sqrt)*\s*\})+)/);
+    if (sqMatch) {
+      let nCount = 0;
+      let dCount = 0;
+      const tokenRe = /([\^_])\{([^}]+)\}/g;
+      let tm: RegExpExecArray | null;
+      while ((tm = tokenRe.exec(sqMatch[1])) !== null) {
+        const cnt = (tm[2].match(/\\sqrt/g) || []).length;
+        if (tm[1] === '^') nCount += cnt;
+        else dCount += cnt;
+      }
+      const replacement = `\\frac{${insertDisplacedSqrt(g1.content, nCount)}}{${insertDisplacedSqrt(g2.content, dCount)}}`;
+      s = s.slice(0, idx) + replacement + s.slice(g2.end + sqMatch[1].length);
+      pos = idx + replacement.length;
+    } else {
+      pos = g2.end;
+    }
+  }
+  return s;
+}
+
 export function normalizeMathExpr(expr: string): string {
   let s = String(expr || '').trim();
 
-  // 1. \AA text-mode macro
+  // 1. \AA text-mode macro and OCR double-superscript degree symbol
   s = s
     .replace(/(?<!\\text\{)\\AA\b/g, '\\text{\\AA}')
-    .replace(/\\text\{\s*\\AA\s*\}/g, '\\text{\\AA}');
+    .replace(/\\text\{\s*\\AA\s*\}/g, '\\text{\\AA}')
+    .replace(/\^\{\s*\^\s*\\circ\s*\}/g, '^{\\circ}');
 
   // 2. OCR scrambled integral limits: \int_{-log}^{log}^{e}_{e}^{2}_{2} -> \int_{-\log_{e} 2}^{\log_{e} 2}
   s = s.replace(
@@ -60,9 +142,13 @@ export function normalizeMathExpr(expr: string): string {
     '\\sqrt{$1 $2 \\sqrt{$3}}}'
   );
 
-  // 4. Remove invalid argumentless ^{\sqrt}, _{\sqrt}, or dangling bare \sqrt with no operand
+  // 3b. Restore OCR-displaced \frac{NUM}{DEN}^{\sqrt} and _{\sqrt} into numerator / denominator
+  s = restoreFractionDisplacedSqrts(s);
+
+  // 4. Remove any residual invalid argumentless ^{\sqrt}, _{\sqrt}, or dangling bare \sqrt with no operand
   s = s
-    .replace(/[\^_]\{\s*\\sqrt\s*\}/g, '')
+    .replace(/[\^_]\{\s*\\sqrt(?:\s*\\sqrt)*\s*\}/g, '')
+    .replace(/\\sqrt\s+(\d+)(?!\s*\})/g, '\\sqrt{$1}')
     .replace(/\\sqrt(?=\s*(?:$|[}\)\],;+\-=]))/g, '');
 
   // 5. Fix OCR trig powers that swallowed the angle: 18sin^{2\theta} -> 18\sin^{2}\theta
