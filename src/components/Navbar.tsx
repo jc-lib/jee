@@ -25,22 +25,22 @@ export const Navbar: React.FC<NavbarProps> = ({
 }) => {
   return (
     <header className="sticky top-0 z-30 bg-[#0D2754] text-white border-b border-blue-900/60 shadow-sm">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-20 sm:h-24 flex items-center justify-between gap-4">
         {/* Emblem + Brand */}
         <button
           type="button"
           onClick={() => !inActiveExam && onNavigate('home')}
-          className="flex items-center gap-3 text-left group cursor-pointer disabled:cursor-default"
+          className="flex items-center gap-3.5 text-left group cursor-pointer disabled:cursor-default"
           disabled={inActiveExam}
         >
           <img
-            src={`${import.meta.env.BASE_URL}jee-mock-emblem.png`}
+            src={`${import.meta.env.BASE_URL}jee-mock-emblem.png?v=2`}
             alt="JEE Mock Emblem"
-            className="w-10 h-10 rounded-full bg-white p-0.5 object-contain shadow-sm shrink-0"
+            className="w-14 h-14 sm:w-[76px] sm:h-[76px] rounded-full bg-white p-1 object-contain shadow-md ring-2 ring-white/25 shrink-0"
           />
           <div className="leading-tight">
-            <div className="text-base font-extrabold tracking-tight text-white">JEE Mock</div>
-            <div className="text-[11px] text-blue-200 font-medium">Joint Entrance Mock Test</div>
+            <div className="text-lg sm:text-2xl font-extrabold tracking-tight text-white">JEE Mock</div>
+            <div className="text-xs sm:text-sm text-blue-200 font-medium">Joint Entrance Mock Test</div>
           </div>
         </button>
 

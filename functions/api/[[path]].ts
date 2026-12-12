@@ -12,6 +12,8 @@ interface Env {
   GOOGLE_CLIENT_ID?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
+  GROQ_API_KEY?: string;
+  GROQ_MODEL?: string;
   ALLOWED_ORIGINS?: string;
 }
 
@@ -334,8 +336,14 @@ async function verifyGoogleIdToken(
 function stripUnitNumber(unitName: string): string {
   const cleaned = (unitName || '')
     .trim()
-    .replace(/^(?:units?\s*[-–]?\s*(?:\d+|[ivxlcdm]+)|chapter\s*\d+|\d{1,2})\s*[:.\-–]+\s*/i, '');
-  return cleaned.replace(/\s+/g, ' ').replace(/^[\s:\-–.]+|[\s:\-–.]+$/g, '') || 'Unmapped';
+    .replace(/^(?:units?\s*[-–]?\s*(?:\d+|[ivxlcdm]+)|chapter\s*\d+|\d{1,2})\s*[:.\-–]+\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s:\-–.]+|[\s:\-–.]+$/g, '')
+    .replace(/\bIntegral\s+Calculas\b/gi, 'Integral Calculus')
+    .replace(/\bDiffrential\s+Equations\b/gi, 'Differential Equations')
+    .replace(/\bp\s*-\s*Block\b/gi, 'p-Block')
+    .replace(/\bd\s*-\s*and\s+f\s*-\s*Block\b/gi, 'd- and f-Block');
+  return cleaned || 'Unmapped';
 }
 
 function shuffleInPlace<T>(arr: T[]): T[] {
@@ -1138,23 +1146,20 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         }
 
         const geminiKey = (env.GEMINI_API_KEY || '').trim();
-        if (!geminiKey) {
+        const groqKey = (env.GROQ_API_KEY || '').trim();
+        if (!geminiKey && !groqKey) {
           return jsonResponse(
-            { error: 'AI explanations are not enabled yet. Set GEMINI_API_KEY in Cloudflare Pages Environment Variables.' },
+            {
+              error:
+                'AI explanations are not enabled yet. Set GEMINI_API_KEY or GROQ_API_KEY in Cloudflare Pages Environment Variables.',
+            },
             503,
             cors
           );
         }
 
-        const ai = new GoogleGenAI({
-          apiKey: geminiKey,
-          httpOptions: {
-            headers: {
-              'User-Agent': 'aistudio-build',
-            },
-          },
-        });
-        const modelName = (env.GEMINI_MODEL || 'gemini-4-hydrogen').trim();
+        const systemPrompt =
+          'You are an expert JEE Main Physics, Chemistry, and Mathematics teacher. Give concise, mathematically accurate, step-by-step exam solutions using clean $...$ inline LaTeX.';
         const prompt = [
           `Subject: ${q.subject}`,
           `Chapter: ${stripUnitNumber(q.unit)}`,
@@ -1169,29 +1174,115 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         ].join('\n');
 
         let generated = '';
+        let providerUsed = '';
         let lastErr = '';
-        for (let attemptIdx = 0; attemptIdx < 2; attemptIdx++) {
-          try {
-            const aiRes = await ai.models.generateContent({
-              model: modelName,
-              contents: prompt,
-              config: {
-                systemInstruction:
-                  'You are an expert JEE Main Physics, Chemistry, and Mathematics teacher. Give concise, mathematically accurate, step-by-step exam solutions using clean $...$ inline LaTeX.',
+
+        // 1) Primary + fallback Gemini models
+        if (geminiKey) {
+          const ai = new GoogleGenAI({
+            apiKey: geminiKey,
+            httpOptions: {
+              headers: {
+                'User-Agent': 'aistudio-build',
               },
-            });
-            generated = (aiRes.text || '').trim();
-            if (generated) break;
-          } catch (e) {
-            lastErr = e instanceof Error ? e.message : 'Gemini request failed';
-            if (attemptIdx === 0) await new Promise((r) => setTimeout(r, 400));
+            },
+          });
+          const geminiModels = Array.from(
+            new Set(
+              [
+                (env.GEMINI_MODEL || '').trim(),
+                'gemini-4-hydrogen',
+                'gemini-3.5-flash-lite',
+                'gemini-4-neon',
+              ].filter(Boolean)
+            )
+          );
+          for (let i = 0; i < geminiModels.length; i++) {
+            const m = geminiModels[i];
+            try {
+              const aiRes = await ai.models.generateContent({
+                model: m,
+                contents: prompt,
+                config: {
+                  systemInstruction: systemPrompt,
+                },
+              });
+              const txt = (aiRes.text || '').trim();
+              if (txt) {
+                generated = txt;
+                providerUsed = `gemini:${m}`;
+                break;
+              }
+            } catch (e) {
+              lastErr = e instanceof Error ? e.message : 'Gemini request failed';
+              if (i < geminiModels.length - 1) {
+                await new Promise((r) => setTimeout(r, 250));
+              }
+            }
+          }
+        }
+
+        // 2) Groq fallback (OpenAI-compatible REST API, zero extra packages)
+        if (!generated && groqKey) {
+          const groqModels = Array.from(
+            new Set(
+              [
+                (env.GROQ_MODEL || '').trim(),
+                'llama-3.3-70b-versatile',
+                'llama-3.1-8b-instant',
+              ].filter(Boolean)
+            )
+          );
+          for (let i = 0; i < groqModels.length; i++) {
+            const gm = groqModels[i];
+            try {
+              const gRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${groqKey}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  model: gm,
+                  temperature: 0.2,
+                  max_tokens: 550,
+                  messages: [
+                    { role: 'system', content: systemPrompt },
+                    { role: 'user', content: prompt },
+                  ],
+                }),
+              });
+              if (!gRes.ok) {
+                const errTxt = await gRes.text().catch(() => '');
+                throw new Error(`Groq HTTP ${gRes.status}: ${errTxt.slice(0, 160)}`);
+              }
+              const gJson = (await gRes.json()) as {
+                choices?: Array<{ message?: { content?: string } }>;
+              };
+              const txt = (gJson.choices?.[0]?.message?.content || '').trim();
+              if (txt) {
+                generated = txt;
+                providerUsed = `groq:${gm}`;
+                break;
+              }
+            } catch (e) {
+              lastErr = e instanceof Error ? e.message : 'Groq request failed';
+              if (i < groqModels.length - 1) {
+                await new Promise((r) => setTimeout(r, 250));
+              }
+            }
           }
         }
 
         if (!generated) {
+          const isBusy = /503|429|unavailable|high demand|overloaded|rate|quota/i.test(lastErr);
           return jsonResponse(
-            { error: lastErr || 'Could not generate solution right now. Please try again.' },
-            502,
+            {
+              error: isBusy
+                ? 'AI solver is temporarily busy due to high demand. Please click Explain Solution again in a few seconds.'
+                : 'Could not generate solution right now. Please try again in a moment.',
+            },
+            isBusy ? 503 : 502,
             cors
           );
         }
@@ -1202,7 +1293,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           WHERE id = ${questionId}::uuid
         `;
 
-        return jsonResponse({ explanation: generated, cached: false }, 200, cors);
+        return jsonResponse({ explanation: generated, cached: false, provider: providerUsed }, 200, cors);
       }
 
       const attemptDlMatch = route.match(/^\/student\/attempts\/([0-9a-f-]{36})\/(?:downloaded|booklet-downloaded)$/i);
@@ -1567,6 +1658,25 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             WHERE q.id = v.id
           `;
         }
+        // Also normalize known NTA syllabus PDF typos in stored unit names
+        await sql`
+          UPDATE public.syllabus_units
+          SET unit_name = CASE
+            WHEN unit_name ILIKE '%Integral Calculas%' THEN regexp_replace(unit_name, 'Integral\\s+Calculas', 'Integral Calculus', 'gi')
+            WHEN unit_name ILIKE '%Diffrential Equations%' THEN regexp_replace(unit_name, 'Diffrential\\s+Equations', 'Differential Equations', 'gi')
+            ELSE unit_name
+          END
+          WHERE unit_name ILIKE '%Integral Calculas%' OR unit_name ILIKE '%Diffrential Equations%'
+        `;
+        await sql`
+          UPDATE public.questions
+          SET unit = CASE
+            WHEN unit ILIKE '%Integral Calculas%' THEN regexp_replace(unit, 'Integral\\s+Calculas', 'Integral Calculus', 'gi')
+            WHEN unit ILIKE '%Diffrential Equations%' THEN regexp_replace(unit, 'Diffrential\\s+Equations', 'Differential Equations', 'gi')
+            ELSE unit
+          END
+          WHERE unit ILIKE '%Integral Calculas%' OR unit ILIKE '%Diffrential Equations%'
+        `;
         return jsonResponse({ ok: true, changed: cleanUpdates.length }, 200, cors);
       }
 

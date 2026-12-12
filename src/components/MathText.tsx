@@ -6,29 +6,138 @@ interface MathTextProps {
   className?: string;
 }
 
+function balanceBraces(expr: string): string {
+  let depth = 0;
+  let out = '';
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    const prev = i > 0 ? expr[i - 1] : '';
+    if (ch === '{' && prev !== '\\') {
+      depth += 1;
+      out += ch;
+    } else if (ch === '}' && prev !== '\\') {
+      if (depth > 0) {
+        depth -= 1;
+        out += ch;
+      }
+    } else {
+      out += ch;
+    }
+  }
+  if (depth > 0) out += '}'.repeat(depth);
+  return out;
+}
+
 /**
- * Normalizes JEE-specific LaTeX quirks before passing to KaTeX:
- * - Converts bare \AA (text-mode only in KaTeX) to \text{\AA}
- * - Normalizes \( ... \) and \[ ... \] to $ ... $ / $$ ... $$
- * - Preserves chemical arrows, Greek letters, matrices, fractions, roots, and inequalities
+ * Repairs common OCR / JEE CSV LaTeX syntax defects so KaTeX renders cleanly
+ * instead of displaying red raw error text:
+ * - \AA -> \text{\AA}
+ * - OCR-scrambled integral limits like \int_{-log}^{log}^{e}_{e}^{2}_{2}
+ * - OCR trig powers swallowing the angle like sin^{2\theta} -> \sin^{2}\theta
+ * - Floating / argumentless \sqrt tokens like {\sqrt{1+5}}^{\sqrt} or trailing \sqrt
+ * - Double superscripts/subscripts (^{a}^{b}, _{a}_{b}, X_{a}^{b}_{c})
+ * - Bare trig/log operators in math mode (sin, cos, log -> \sin, \cos, \log)
+ * - Unbalanced { } braces
  */
-function normalizeMathExpr(expr: string): string {
-  return expr
-    .trim()
+export function normalizeMathExpr(expr: string): string {
+  let s = String(expr || '').trim();
+
+  // 1. \AA text-mode macro
+  s = s
     .replace(/(?<!\\text\{)\\AA\b/g, '\\text{\\AA}')
     .replace(/\\text\{\s*\\AA\s*\}/g, '\\text{\\AA}');
+
+  // 2. OCR scrambled integral limits: \int_{-log}^{log}^{e}_{e}^{2}_{2} -> \int_{-\log_{e} 2}^{\log_{e} 2}
+  s = s.replace(
+    /\\int_\{\s*(-?)\s*\\?log\s*\}\^\{\s*\\?log\s*\}\^\{\s*([a-zA-Z0-9]+)\s*\}_\{\s*([a-zA-Z0-9]+)\s*\}\^\{\s*([^}]+)\s*\}_\{\s*([^}]+)\s*\}/gi,
+    (_, sign: string, upBase: string, lowBase: string, upArg: string, lowArg: string) =>
+      `\\int_{${sign}\\log_{${lowBase}} ${lowArg.trim()}}^{\\log_{${upBase}} ${upArg.trim()}}`
+  );
+
+  // 3. OCR floating \sqrt after fraction denominator: \frac{...}{\sqrt{1 + 5}}^{\sqrt} -> \frac{...}{\sqrt{1 + \sqrt{5}}}
+  s = s.replace(
+    /\\sqrt\{([^{}]+?)\s*([+\-])\s*(\d+)\}\}\^\{\s*\\sqrt\s*\}/g,
+    '\\sqrt{$1 $2 \\sqrt{$3}}}'
+  );
+
+  // 4. Remove invalid argumentless ^{\sqrt}, _{\sqrt}, or dangling bare \sqrt with no operand
+  s = s
+    .replace(/[\^_]\{\s*\\sqrt\s*\}/g, '')
+    .replace(/\\sqrt(?=\s*(?:$|[}\)\],;+\-=]))/g, '');
+
+  // 5. Fix OCR trig powers that swallowed the angle: 18sin^{2\theta} -> 18\sin^{2}\theta
+  s = s.replace(
+    /(?<![a-zA-Z\\])(sin|cos|tan|cot|sec|csc)\^\{(\d+)\s*\\?(theta|alpha|beta|gamma|phi|omega)\}/gi,
+    (_, fn: string, pow: string, ang: string) => `\\${fn.toLowerCase()}^{${pow}}\\${ang.toLowerCase()}`
+  );
+  s = s.replace(
+    /\\(sin|cos|tan|cot|sec|csc)\^\{(\d+)\s*\\?(theta|alpha|beta|gamma|phi|omega)\}/gi,
+    (_, fn: string, pow: string, ang: string) => `\\${fn.toLowerCase()}^{${pow}}\\${ang.toLowerCase()}`
+  );
+
+  // 6. Upright math operators when written without backslash inside math mode (e.g. log_{e}, sin\theta)
+  s = s.replace(/(?<![a-zA-Z\\])(sin|cos|tan|cot|sec|csc|log|ln)(?=[\^_(\[\s\\]|$)/g, '\\$1');
+
+  // 7. Merge consecutive double superscripts or double subscripts (^{a}^{b} -> ^{a\,b})
+  for (let pass = 0; pass < 4; pass++) {
+    const prev = s;
+    s = s
+      .replace(/\^\{([^{}]*)\}\s*\^\{([^{}]*)\}/g, '^{$1\\,$2}')
+      .replace(/_\{([^{}]*)\}\s*_\{([^{}]*)\}/g, '_{$1\\,$2}')
+      .replace(
+        /(\\[a-zA-Z]+|[A-Za-z0-9\)\]}])(\^\{[^{}]*\})(_\{[^{}]*\})(\^\{[^{}]*\})/g,
+        '{$1$2$3}$4'
+      )
+      .replace(
+        /(\\[a-zA-Z]+|[A-Za-z0-9\)\]}])(_\{[^{}]*\})(\^\{[^{}]*\})(_\{[^{}]*\})/g,
+        '{$1$2$3}$4'
+      );
+    if (s === prev) break;
+  }
+
+  // 8. Balance any unmatched braces
+  s = balanceBraces(s);
+
+  return s.trim();
+}
+
+function aggressiveFallbackRepair(expr: string): string {
+  let s = expr;
+  // Strip unmatched \left / \right delimiters
+  const leftCount = (s.match(/\\left\b/g) || []).length;
+  const rightCount = (s.match(/\\right\b/g) || []).length;
+  if (leftCount !== rightCount) {
+    s = s.replace(/\\left\s*/g, '').replace(/\\right\s*/g, '');
+  }
+  // Remove trailing dangling ^ or _
+  s = s.replace(/[\^_]\s*$/g, '');
+  // Wrap bare tokens after ^ or _ if chained (e.g. a^b^c -> {a^b}^c)
+  s = s.replace(/([A-Za-z0-9}])(\^[A-Za-z0-9])(\^[A-Za-z0-9{])/g, '{$1$2}$3');
+  s = s.replace(/([A-Za-z0-9}])(_[A-Za-z0-9])(_[A-Za-z0-9{])/g, '{$1$2}$3');
+  return balanceBraces(s);
 }
 
 function renderLatexSegment(expr: string, displayMode: boolean): string | null {
+  const cleaned = normalizeMathExpr(expr);
+  if (!cleaned) return null;
   try {
-    return katex.renderToString(normalizeMathExpr(expr), {
+    return katex.renderToString(cleaned, {
       displayMode,
-      throwOnError: false,
+      throwOnError: true,
       strict: false,
       trust: false,
     });
   } catch {
-    return null;
+    try {
+      return katex.renderToString(aggressiveFallbackRepair(cleaned), {
+        displayMode,
+        throwOnError: false,
+        strict: false,
+        trust: false,
+      });
+    } catch {
+      return null;
+    }
   }
 }
 

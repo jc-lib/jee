@@ -86,10 +86,10 @@ export const ExamArena: React.FC<ExamArenaProps> = ({
   };
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-white text-slate-900">
+    <div className="min-h-[calc(100vh-6rem)] bg-white text-slate-900">
       {/* Fixed Floating Countdown Clock */}
       <div
-        className={`fixed top-20 right-4 sm:right-6 z-40 flex items-center gap-2 px-4 py-2 rounded-xl border shadow-md font-mono text-sm font-bold ${
+        className={`fixed top-24 sm:top-28 right-4 sm:right-6 z-40 flex items-center gap-2 px-4 py-2 rounded-xl border shadow-md font-mono text-sm font-bold ${
           isUrgent
             ? 'bg-red-50 border-red-300 text-red-700 animate-pulse'
             : 'bg-white border-blue-200 text-[#0D2754]'

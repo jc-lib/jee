@@ -340,7 +340,7 @@ const DOMAIN_SIGNAL_RULES: DomainSignalRule[] = [
 
   // MATHEMATICS (ordered carefully so Calculus beats Trig when both appear)
   { subject: 'Mathematics', unitNamePattern: /sets.*relations|relations.*functions/i, pattern: /\b(?:reflexive|symmetric\s+relation|transitive|equivalence\s+relation|one[- ]one|injective|onto|surjective|bijective|domain\s+of\s+the\s+function|range\s+of\s+the\s+function|inverse\s+function|power\s+set|cartesian\s+product|venn\s+diagram|composition\s+of\s+functions)\b|\(f\s*\\circ\s*g\)|\(g\s*\\circ\s*f\)/i, weight: 0.9 },
-  { subject: 'Mathematics', unitNamePattern: /complex\s+numbers|quadratic/i, pattern: /\b(?:complex\s+number|argand|imaginary\s+part|real\s+part|cube\s+root\s+of\s+unity|de\s+moivre|conjugate\s+of\s+z|quadratic\s+equation|discriminant|roots?\s+of\s+the\s+(?:quadratic|equation)|sum\s+of\s+roots|product\s+of\s+roots|common\s+root)\b|\\bar\{z\}|\bRe\(z\)|\bIm\(z\)/i, weight: 0.9 },
+  { subject: 'Mathematics', unitNamePattern: /complex\s+numbers|quadratic/i, pattern: /\b(?:complex\s+number|argand|imaginary\s+part|real\s+part|cube\s+root\s+of\s+unity|de\s+moivre|conjugate\s+of\s+z|quadratic\s+equation|discriminant|roots?\s+of\s+the\s+(?:quadratic|equation)|sum\s+of\s+roots|product\s+of\s+roots|common\s+root|number\s+of\s+(?:real|integer|integral)\s+solutions?|logarithmic\s+(?:equation|inequality))\b|\\bar\{z\}|\bRe\(z\)|\bIm\(z\)|\\?log_\{?[^}\s]+\}?.*(?:\\ge|\\le|>=|<=|>|<)/i, weight: 0.9 },
   { subject: 'Mathematics', unitNamePattern: /matrices|determinants/i, pattern: /\b(?:matrix|matrices|determinant|adjoint|adj\(|singular\s+matrix|non-?singular|skew[- ]symmetric|orthogonal\s+matrix|idempotent|nilpotent|transpose|cramer'?s?\s+rule|system\s+of\s+linear\s+equations|non-?trivial\s+solution|cofactor|trace\s+of)\b|\\begin\{[pbvBV]matrix\}|\\det\b/i, weight: 0.95 },
   { subject: 'Mathematics', unitNamePattern: /permutations?\s+and\s+combinations?/i, pattern: /\b(?:permutation|combination|number\s+of\s+ways|arranged\s+in\s+a\s+row|circular\s+table|committee|derangement|dictionary\s+order|rank\s+of\s+the\s+word|digits?\s+can\s+be\s+formed|handshake|diagonals?\s+of\s+a\s+polygon)\b|\^n[CP]_r|\\binom/i, weight: 0.9 },
   { subject: 'Mathematics', unitNamePattern: /binomial\s+theorem/i, pattern: /\b(?:binomial\s+(?:expansion|theorem|coefficient)|term\s+independent\s+of|middle\s+term\s+in\s+the\s+expansion|coefficient\s+of\s+x\^|remainder\s+(?:is|when).*divided\s+by|divided\s+by.*remainder)\b/i, weight: 0.95 },
@@ -439,10 +439,19 @@ export function mapQuestionsToUnits(
 
     const rawBlob = `${q.question} ${q.option_1} ${q.option_2} ${q.option_3} ${q.option_4}`;
 
+    // Replace non-calculus English uses of "integral" (= integer) so algebra/log/quadratic
+    // questions like "number of integral solutions" never mis-map to Integral Calculus.
+    const mappingBlob = rawBlob
+      .replace(
+        /\bintegral\s+(solutions?|values?|roots?|multiples?|parts?|numbers?|points?|pairs?|coordinates?|powers?|exponents?|coefficients?|terms?)\b/gi,
+        'integer $1'
+      )
+      .replace(/\b(positive|negative|non[- ]?negative|non[- ]?zero)\s+integral\b/gi, '$1 integer');
+
     // 1. Check deleted / out-of-syllabus chapters first
     for (const del of DELETED_CHAPTER_RULES) {
       if (del.subject !== q.subject) continue;
-      if (del.questionPattern.test(rawBlob)) {
+      if (del.questionPattern.test(mappingBlob)) {
         const matchingUnit = entry.units.find((u) => del.unitNamePattern.test(u.unit_name));
         if (matchingUnit) return matchingUnit.unit_name;
         return 'Unmapped';
@@ -450,7 +459,7 @@ export function mapQuestionsToUnits(
     }
 
     // 2. Compute TF-IDF cosine + whole-word keyword bonus + high-precision domain/LaTeX signals
-    const toks = tokenize(rawBlob);
+    const toks = tokenize(mappingBlob);
     const tf = new Map<string, number>();
     for (const t of toks) {
       if (entry.idf.has(t)) tf.set(t, (tf.get(t) || 0) + 1);
@@ -468,7 +477,7 @@ export function mapQuestionsToUnits(
     const domainBoosts = new Array<number>(entry.units.length).fill(0);
     for (const rule of DOMAIN_SIGNAL_RULES) {
       if (rule.subject !== q.subject) continue;
-      if (!rule.pattern.test(rawBlob)) continue;
+      if (!rule.pattern.test(mappingBlob)) continue;
       for (let uIdx = 0; uIdx < entry.units.length; uIdx++) {
         if (rule.unitNamePattern.test(entry.units[uIdx].unit_name)) {
           domainBoosts[uIdx] = Math.max(domainBoosts[uIdx], rule.weight);
@@ -488,7 +497,7 @@ export function mapQuestionsToUnits(
       const cosine = dot / (qNorm * uv.norm);
       let kwHits = 0;
       for (const kwRe of uv.kwRegexes) {
-        if (kwRe.test(rawBlob)) {
+        if (kwRe.test(mappingBlob)) {
           kwHits += 1;
           if (kwHits >= 5) break;
         }

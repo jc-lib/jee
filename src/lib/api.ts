@@ -1,7 +1,14 @@
 // API client supporting both https://jc-lib.github.io/jee (cross-origin to Cloudflare Pages)
 // and direct Cloudflare Pages same-origin hosting, with in-memory Bearer token auth.
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+function normalizeApiBase(raw: string): string {
+  const trimmed = (raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+const API_BASE = normalizeApiBase(import.meta.env.VITE_API_BASE_URL || '');
 
 let studentToken: string | null = null;
 let adminToken: string | null = null;
@@ -27,6 +34,7 @@ export async function apiRequest<T>(
     auth?: 'none' | 'student' | 'admin';
   } = {}
 ): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -36,17 +44,30 @@ export async function apiRequest<T>(
     headers.Authorization = `Bearer ${adminToken}`;
   }
 
-  const res = await fetch(getApiUrl(path), {
-    method: options.method || 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  const maxAttempts = method === 'GET' ? 2 : 1;
+  let lastError: Error | null = null;
 
-  const payload = (await res.json().catch(() => ({}))) as { error?: string } & T;
-  if (!res.ok) {
-    throw new Error(payload.error || `Request failed (${res.status})`);
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const res = await fetch(getApiUrl(path), {
+      method,
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+
+    const payload = (await res.json().catch(() => ({}))) as { error?: string } & T;
+    if (res.ok) {
+      return payload;
+    }
+
+    lastError = new Error(payload.error || `Request failed (${res.status})`);
+    if (attempt < maxAttempts && res.status >= 500) {
+      await new Promise((r) => setTimeout(r, 1500));
+      continue;
+    }
+    throw lastError;
   }
-  return payload;
+
+  throw lastError || new Error('Request failed');
 }
 
 export function formatDuration(seconds: number): string {
