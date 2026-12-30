@@ -34,7 +34,7 @@ interface SessionPayload {
 }
 
 const SUBJECTS = ['Physics', 'Chemistry', 'Mathematics'] as const;
-const REMAINDER_PRIORITY = ['Chemistry', 'Physics', 'Mathematics'] as const;
+const REMAINDER_PRIORITY = ['Physics', 'Chemistry', 'Mathematics'] as const;
 const PBKDF2_ITERS = 100000;
 const TOKEN_TTL_SEC = 60 * 60 * 12; // 12 hours
 
@@ -331,6 +331,22 @@ async function verifyGoogleIdToken(
   } catch {
     return null;
   }
+}
+
+function normalizeSubjectBackend(raw: string): (typeof SUBJECTS)[number] | null {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'physics' || s === 'phy' || s === 'phys') return 'Physics';
+  if (
+    s === 'chemistry' ||
+    s === 'chem' ||
+    s === 'organic chemistry' ||
+    s === 'inorganic chemistry' ||
+    s === 'physical chemistry'
+  ) {
+    return 'Chemistry';
+  }
+  if (s === 'mathematics' || s === 'maths' || s === 'math' || s === 'mat') return 'Mathematics';
+  return null;
 }
 
 function stripUnitNumber(unitName: string): string {
@@ -1518,7 +1534,14 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           }
         >();
         for (const r of rows) {
-          const subject = SUBJECTS.includes(r.subject as (typeof SUBJECTS)[number]) ? r.subject : 'Physics';
+          const subject = normalizeSubjectBackend(r.subject);
+          if (!subject) {
+            return jsonResponse(
+              { error: `Invalid subject "${String(r.subject || '')}" on question "${String(r.question_no || '')}". Expected Physics, Chemistry, or Mathematics.` },
+              400,
+              cors
+            );
+          }
           const difficulty = r.difficulty === 'Easy' || r.difficulty === 'Hard' ? r.difficulty : 'Medium';
           const o1 = rewriteOpt(r.option_1);
           const o2 = rewriteOpt(r.option_2);
@@ -1576,6 +1599,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
                 content_hash text
               )
             ON CONFLICT (content_hash) DO UPDATE SET
+              subject = EXCLUDED.subject,
               unit = EXCLUDED.unit,
               difficulty = EXCLUDED.difficulty,
               option_1 = EXCLUDED.option_1,
@@ -1640,21 +1664,28 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       }
 
       if (method === 'POST' && route === '/admin/questions/remap') {
-        const body = await readJson<{ updates?: Array<{ id: string; unit: string }> }>();
+        const body = await readJson<{ updates?: Array<{ id: string; subject?: string; unit: string }> }>();
         const updates = Array.isArray(body.updates) ? body.updates : [];
         const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-        const updateMap = new Map<string, { id: string; unit: string }>();
+        const updateMap = new Map<string, { id: string; subject: string | null; unit: string }>();
         for (const item of updates) {
           if (!item.id || !item.unit || !uuidRe.test(item.id)) continue;
-          updateMap.set(item.id, { id: item.id, unit: stripUnitNumber(item.unit) });
+          const normSub = item.subject ? normalizeSubjectBackend(item.subject) : null;
+          updateMap.set(item.id, {
+            id: item.id,
+            subject: normSub,
+            unit: stripUnitNumber(item.unit),
+          });
         }
         const cleanUpdates = Array.from(updateMap.values());
         if (cleanUpdates.length > 0) {
           await sql`
             UPDATE public.questions AS q
-            SET unit = v.unit
+            SET
+              subject = COALESCE(v.subject, q.subject),
+              unit = v.unit
             FROM jsonb_to_recordset(${JSON.stringify(cleanUpdates)}::jsonb)
-              AS v(id uuid, unit text)
+              AS v(id uuid, subject text, unit text)
             WHERE q.id = v.id
           `;
         }

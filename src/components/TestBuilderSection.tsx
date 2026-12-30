@@ -44,10 +44,10 @@ export const TestBuilderSection: React.FC<TestBuilderSectionProps> = ({
   const totalAvailable = Object.values(availCounts).reduce((a, b) => a + b, 0);
   const effectiveN = Math.min(Math.max(1, totalQuestions), Math.max(1, totalAvailable));
 
-  // Preview Chemistry -> Physics -> Mathematics remainder priority split
+  // Preview Physics -> Chemistry -> Mathematics remainder priority split
   const splitPreview: Record<string, number> = {};
   if (totalAvailable > 0 && activeSubjects.length > 0) {
-    const prio: SubjectName[] = ['Chemistry', 'Physics', 'Mathematics'].filter((s) =>
+    const prio: SubjectName[] = ['Physics', 'Chemistry', 'Mathematics'].filter((s) =>
       activeSubjects.includes(s as SubjectName)
     ) as SubjectName[];
     const base = Math.floor(effectiveN / prio.length);
@@ -184,13 +184,14 @@ export const TestBuilderSection: React.FC<TestBuilderSectionProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch pt-1">
         <div className="lg:col-span-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between space-y-3">
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
+            <label htmlFor="total-questions-input" className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
               Total Questions
             </label>
             <input
+              id="total-questions-input"
               type="number"
               min={1}
-              max={Math.max(1, totalAvailable || 90)}
+              max={Math.min(180, Math.max(1, totalAvailable || 90))}
               value={totalQuestions}
               onChange={(e) => onChangeTotalQuestions(Math.max(1, Math.min(180, Number(e.target.value) || 1)))}
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-base font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"

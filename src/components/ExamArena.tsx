@@ -63,6 +63,20 @@ export const ExamArena: React.FC<ExamArenaProps> = ({
   const answeredCount = questions.filter((q) => Boolean(responses[q.id])).length;
   const isUrgent = remainingSec <= 120;
 
+  // Group question indices by subject for section jump tabs & palette headers
+  const subjectGroups: Array<{ subject: string; indices: number[] }> = [];
+  const seenSubjects = new Map<string, number>();
+  questions.forEach((q, qIdx) => {
+    const s = q.subject || 'Other';
+    let grpIdx = seenSubjects.get(s);
+    if (grpIdx === undefined) {
+      grpIdx = subjectGroups.length;
+      seenSubjects.set(s, grpIdx);
+      subjectGroups.push({ subject: s, indices: [] });
+    }
+    subjectGroups[grpIdx].indices.push(qIdx);
+  });
+
   const toggleOption = (optNum: '1' | '2' | '3' | '4') => {
     setResponses((prev) => ({
       ...prev,
@@ -174,41 +188,80 @@ export const ExamArena: React.FC<ExamArenaProps> = ({
           </div>
         </div>
 
+        {/* Subject Section Jump Tabs (shown when multiple subjects are active) */}
+        {subjectGroups.length > 1 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {subjectGroups.map((grp) => {
+              const isActiveSub = currentQ.subject === grp.subject;
+              const grpAnswered = grp.indices.filter((i) => Boolean(responses[questions[i].id])).length;
+              return (
+                <button
+                  key={grp.subject}
+                  type="button"
+                  onClick={() => {
+                    setIdx(grp.indices[0]);
+                    setShowFlagBox(false);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                    isActiveSub
+                      ? 'bg-[#1351B4] text-white border-[#1351B4]'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {grp.subject} ({grpAnswered}/{grp.indices.length})
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Optional Toggleable Question Palette */}
         {showPalette && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
               <span>Jump to Question</span>
               <span>Blue = Answered • Slate = Unanswered • Amber dot = Flagged</span>
             </div>
-            <div className="flex flex-wrap gap-2">
-              {questions.map((q, qIdx) => {
-                const isCurr = qIdx === idx;
-                const isAns = Boolean(responses[q.id]);
-                const isFlagged = (flags[q.id] || []).length > 0;
-                return (
-                  <button
-                    key={q.id}
-                    type="button"
-                    onClick={() => {
-                      setIdx(qIdx);
-                      setShowFlagBox(false);
-                    }}
-                    className={`relative w-9 h-9 rounded-lg text-xs font-mono font-bold border transition-colors cursor-pointer ${
-                      isCurr
-                        ? 'bg-[#0D2754] text-white border-[#0D2754]'
-                        : isAns
-                        ? 'bg-blue-100 text-[#1351B4] border-blue-300'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                    }`}
-                  >
-                    {qIdx + 1}
-                    {isFlagged && (
-                      <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 border border-white" />
-                    )}
-                  </button>
-                );
-              })}
+            <div className="space-y-3">
+              {subjectGroups.map((grp) => (
+                <div key={grp.subject} className="space-y-1.5">
+                  {subjectGroups.length > 1 && (
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      {grp.subject} ({grp.indices.length})
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    {grp.indices.map((qIdx) => {
+                      const q = questions[qIdx];
+                      const isCurr = qIdx === idx;
+                      const isAns = Boolean(responses[q.id]);
+                      const isFlagged = (flags[q.id] || []).length > 0;
+                      return (
+                        <button
+                          key={q.id}
+                          type="button"
+                          onClick={() => {
+                            setIdx(qIdx);
+                            setShowFlagBox(false);
+                          }}
+                          className={`relative w-9 h-9 rounded-lg text-xs font-mono font-bold border transition-colors cursor-pointer ${
+                            isCurr
+                              ? 'bg-[#0D2754] text-white border-[#0D2754]'
+                              : isAns
+                              ? 'bg-blue-100 text-[#1351B4] border-blue-300'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          {qIdx + 1}
+                          {isFlagged && (
+                            <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 border border-white" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         )}

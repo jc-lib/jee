@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { apiRequest, setStudentToken } from './lib/api';
+import { apiRequest, getStoredStudentProfile, setStoredStudentProfile, setStudentToken } from './lib/api';
 import type { StudentProfile } from './types';
 import { Navbar, type NavSection } from './components/Navbar';
 import { StudentPortal } from './components/StudentPortal';
@@ -9,7 +9,7 @@ import { AccountSecurityModal } from './components/AccountSecurityModal';
 
 export default function App() {
   const [section, setSection] = useState<NavSection>('home');
-  const [student, setStudent] = useState<StudentProfile | null>(null);
+  const [student, setStudent] = useState<StudentProfile | null>(() => getStoredStudentProfile<StudentProfile>());
   const [inActiveExam, setInActiveExam] = useState(false);
 
   const [cloudinaryCloudName, setCloudinaryCloudName] = useState('');
@@ -43,6 +43,7 @@ export default function App() {
   };
 
   const handleAuthenticated = (profile: StudentProfile) => {
+    setStoredStudentProfile(profile);
     setStudent(profile);
     setAuthModalOpen(false);
     setAuthModalReason(null);
@@ -50,6 +51,7 @@ export default function App() {
 
   const handleLogout = () => {
     setStudentToken(null);
+    setStoredStudentProfile(null);
     setStudent(null);
     setPendingAutoStart(false);
     if (section === 'history') setSection('home');

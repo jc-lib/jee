@@ -18,12 +18,13 @@ import {
   type SyllabusUnit,
   type TestQuestion,
 } from '../types';
-import { apiRequest, setAdminToken } from '../lib/api';
+import { apiRequest, getStoredAdminEmail, setAdminToken, setStoredAdminEmail } from '../lib/api';
 import {
+  classifyQuestionsWithSubject,
   estimateDifficulty,
   extractSyllabusText,
   isValidMcq,
-  mapQuestionsToUnits,
+  normalizeSubject,
   parseSyllabusDocument,
   stripUnitNumber,
 } from '../lib/syllabusMapper';
@@ -44,7 +45,7 @@ function downloadTextFile(content: string, filename: string, mime = 'text/plain;
 }
 
 export const AdminConsole: React.FC = () => {
-  const [adminEmail, setAdminEmail] = useState<string | null>(null);
+  const [adminEmail, setAdminEmail] = useState<string | null>(() => getStoredAdminEmail());
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPwd, setLoginPwd] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -147,6 +148,7 @@ export const AdminConsole: React.FC = () => {
         body: { email: loginEmail, password: loginPwd },
       });
       setAdminToken(res.token);
+      setStoredAdminEmail(res.admin.email);
       setAdminEmail(res.admin.email);
       setLoginPwd('');
     } catch (err) {
@@ -330,11 +332,12 @@ export const AdminConsole: React.FC = () => {
       if (rawRows.length === 0) throw new Error('CSV file has no data rows.');
 
       const prepped = rawRows.map((r: Record<string, string>) => {
-        const subRaw = (r.subject || r.Subject || 'Physics').trim();
-        const subject: SubjectName = SUBJECTS.includes(subRaw as SubjectName) ? (subRaw as SubjectName) : 'Physics';
+        const subRaw = (r.subject || r.Subject || '').trim();
+        const normalizedSub = normalizeSubject(subRaw);
         return {
           source_file: (r.source_file || csvFile.name).trim(),
-          subject,
+          subject: normalizedSub || '',
+          hadValidSubject: Boolean(normalizedSub),
           question_no: String(r['Question no.'] || r.question_no || '').trim(),
           question: String(r.Question || r.question || '').trim(),
           option_1: String(r['option 1'] || r.option_1 || '').trim(),
@@ -348,18 +351,23 @@ export const AdminConsole: React.FC = () => {
         };
       });
 
-      const autoUnits = mapQuestionsToUnits(prepped, syllabusUnits);
+      const classified = classifyQuestionsWithSubject(prepped, syllabusUnits);
+      let subjectFixedCount = 0;
       const payloadRows = prepped.map((r, idx) => {
+        const cls = classified[idx];
+        const finalSubject: SubjectName = cls.subject;
+        if (!r.hadValidSubject || cls.subjectChanged) subjectFixedCount += 1;
         const difficulty =
           r.csv_difficulty === 'Easy' || r.csv_difficulty === 'Medium' || r.csv_difficulty === 'Hard'
             ? r.csv_difficulty
             : estimateDifficulty(r.question, [r.option_1, r.option_2, r.option_3, r.option_4]);
+        const useCsvUnit = r.csv_unit && !cls.subjectChanged;
         return {
           source_file: r.source_file,
-          subject: r.subject,
+          subject: finalSubject,
           question_no: r.question_no,
           question: r.question,
-          unit: stripUnitNumber(r.csv_unit || autoUnits[idx]) || 'Unmapped',
+          unit: stripUnitNumber(useCsvUnit ? r.csv_unit : cls.unit) || 'Unmapped',
           difficulty,
           option_1: r.option_1,
           option_2: r.option_2,
@@ -401,7 +409,7 @@ export const AdminConsole: React.FC = () => {
 
       setStatusBanner({
         type: 'ok',
-        text: `Stored & mapped ${payloadRows.length} questions in Neon (${mcqCount} active 1–4 MCQs · ${payloadRows.length - mcqCount} archived with is_mcq=False).`,
+        text: `Stored & mapped ${payloadRows.length} questions in Neon (${mcqCount} active 1–4 MCQs · ${payloadRows.length - mcqCount} archived with is_mcq=False${subjectFixedCount > 0 ? ` · ${subjectFixedCount} subject(s) normalized/auto-corrected` : ''}).`,
       });
     } catch (err) {
       setStatusBanner({ type: 'err', text: err instanceof Error ? err.message : 'CSV upload failed' });
@@ -458,22 +466,35 @@ export const AdminConsole: React.FC = () => {
         all.push(...res.questions);
         if (res.questions.length < 1500) break;
       }
-      const mapped = mapQuestionsToUnits(all, syllabusUnits);
+      const classified = classifyQuestionsWithSubject(all, syllabusUnits);
       const changed = all
-        .map((q, i) => ({ id: q.id, oldUnit: q.unit, unit: mapped[i] }))
-        .filter((x) => x.unit && x.unit !== x.oldUnit);
+        .map((q, i) => ({
+          id: q.id,
+          oldSubject: q.subject,
+          oldUnit: q.unit,
+          subject: classified[i].subject,
+          unit: classified[i].unit,
+        }))
+        .filter((x) => (x.unit && x.unit !== x.oldUnit) || x.subject !== x.oldSubject);
 
+      const subjectUpdates = changed.filter((c) => c.subject !== c.oldSubject).length;
       for (let start = 0; start < changed.length; start += 100) {
         await apiRequest('/api/admin/questions/remap', {
           method: 'POST',
           auth: 'admin',
-          body: { updates: changed.slice(start, start + 100).map((c) => ({ id: c.id, unit: c.unit })) },
+          body: {
+            updates: changed.slice(start, start + 100).map((c) => ({
+              id: c.id,
+              subject: c.subject,
+              unit: c.unit,
+            })),
+          },
         });
       }
       await loadBank();
       setStatusBanner({
         type: 'ok',
-        text: `Re-mapped all ${all.length} questions against current syllabus (${changed.length} updated).`,
+        text: `Re-mapped all ${all.length} questions against current syllabus (${changed.length} updated, including ${subjectUpdates} subject correction(s)).`,
       });
     } catch (err) {
       setStatusBanner({ type: 'err', text: err instanceof Error ? err.message : 'Remap failed' });

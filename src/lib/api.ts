@@ -10,15 +10,70 @@ function normalizeApiBase(raw: string): string {
 
 const API_BASE = normalizeApiBase(import.meta.env.VITE_API_BASE_URL || '');
 
-let studentToken: string | null = null;
-let adminToken: string | null = null;
+const STUDENT_TOKEN_KEY = 'jee_student_token';
+const STUDENT_PROFILE_KEY = 'jee_student_profile';
+const ADMIN_TOKEN_KEY = 'jee_admin_token';
+const ADMIN_EMAIL_KEY = 'jee_admin_email';
+
+function readStorage(key: string): string | null {
+  try {
+    return typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, val: string | null) {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (val === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, val);
+  } catch {
+    // Ignore storage quota/privacy mode errors
+  }
+}
+
+let studentToken: string | null = readStorage(STUDENT_TOKEN_KEY);
+let adminToken: string | null = readStorage(ADMIN_TOKEN_KEY);
 
 export function setStudentToken(token: string | null) {
   studentToken = token;
+  writeStorage(STUDENT_TOKEN_KEY, token);
+}
+
+export function getStudentToken(): string | null {
+  return studentToken;
+}
+
+export function getStoredStudentProfile<T>(): T | null {
+  const raw = readStorage(STUDENT_PROFILE_KEY);
+  if (!raw || !studentToken) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredStudentProfile(profile: unknown | null) {
+  writeStorage(STUDENT_PROFILE_KEY, profile ? JSON.stringify(profile) : null);
 }
 
 export function setAdminToken(token: string | null) {
   adminToken = token;
+  writeStorage(ADMIN_TOKEN_KEY, token);
+}
+
+export function getAdminToken(): string | null {
+  return adminToken;
+}
+
+export function getStoredAdminEmail(): string | null {
+  return adminToken ? readStorage(ADMIN_EMAIL_KEY) : null;
+}
+
+export function setStoredAdminEmail(email: string | null) {
+  writeStorage(ADMIN_EMAIL_KEY, email);
 }
 
 export function getApiUrl(path: string): string {

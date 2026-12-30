@@ -367,7 +367,30 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function mapQuestionsToUnits(
+export function normalizeSubject(raw: string): SubjectName | null {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return null;
+  if (s === 'physics' || s === 'phy' || s === 'phys') return 'Physics';
+  if (
+    s === 'chemistry' ||
+    s === 'chem' ||
+    s === 'organic chemistry' ||
+    s === 'inorganic chemistry' ||
+    s === 'physical chemistry'
+  ) {
+    return 'Chemistry';
+  }
+  if (s === 'mathematics' || s === 'maths' || s === 'math' || s === 'mat') return 'Mathematics';
+  return null;
+}
+
+export interface ClassifiedQuestionResult {
+  subject: SubjectName;
+  unit: string;
+  subjectChanged: boolean;
+}
+
+export function classifyQuestionsWithSubject(
   questions: Array<{
     subject: string;
     question: string;
@@ -377,7 +400,7 @@ export function mapQuestionsToUnits(
     option_4: string;
   }>,
   syllabusUnits: SyllabusUnit[]
-): string[] {
+): ClassifiedQuestionResult[] {
   const bySubject: Record<string, SyllabusUnit[]> = { Physics: [], Chemistry: [], Mathematics: [] };
   for (const u of syllabusUnits) {
     if (bySubject[u.subject]) bySubject[u.subject].push(u);
@@ -385,7 +408,7 @@ export function mapQuestionsToUnits(
 
   // Precompute TF-IDF unit vectors + whole-word keyword regexes per subject
   const unitIndex = new Map<
-    string,
+    SubjectName,
     {
       units: SyllabusUnit[];
       idf: Map<string, number>;
@@ -433,33 +456,24 @@ export function mapQuestionsToUnits(
     unitIndex.set(sub, { units, idf, vectors });
   }
 
-  return questions.map((q) => {
-    const entry = unitIndex.get(q.subject);
-    if (!entry || entry.units.length === 0) return 'Unmapped';
+  const scoreSubject = (
+    sub: SubjectName,
+    mappingBlob: string,
+    toks: string[]
+  ): { unitName: string; bestScore: number; hadDomainBoost: boolean } => {
+    const entry = unitIndex.get(sub);
+    if (!entry || entry.units.length === 0) {
+      return { unitName: 'Unmapped', bestScore: 0, hadDomainBoost: false };
+    }
 
-    const rawBlob = `${q.question} ${q.option_1} ${q.option_2} ${q.option_3} ${q.option_4}`;
-
-    // Replace non-calculus English uses of "integral" (= integer) so algebra/log/quadratic
-    // questions like "number of integral solutions" never mis-map to Integral Calculus.
-    const mappingBlob = rawBlob
-      .replace(
-        /\bintegral\s+(solutions?|values?|roots?|multiples?|parts?|numbers?|points?|pairs?|coordinates?|powers?|exponents?|coefficients?|terms?)\b/gi,
-        'integer $1'
-      )
-      .replace(/\b(positive|negative|non[- ]?negative|non[- ]?zero)\s+integral\b/gi, '$1 integer');
-
-    // 1. Check deleted / out-of-syllabus chapters first
     for (const del of DELETED_CHAPTER_RULES) {
-      if (del.subject !== q.subject) continue;
+      if (del.subject !== sub) continue;
       if (del.questionPattern.test(mappingBlob)) {
         const matchingUnit = entry.units.find((u) => del.unitNamePattern.test(u.unit_name));
-        if (matchingUnit) return matchingUnit.unit_name;
-        return 'Unmapped';
+        return { unitName: matchingUnit ? matchingUnit.unit_name : 'Unmapped', bestScore: 1.0, hadDomainBoost: true };
       }
     }
 
-    // 2. Compute TF-IDF cosine + whole-word keyword bonus + high-precision domain/LaTeX signals
-    const toks = tokenize(mappingBlob);
     const tf = new Map<string, number>();
     for (const t of toks) {
       if (entry.idf.has(t)) tf.set(t, (tf.get(t) || 0) + 1);
@@ -473,10 +487,9 @@ export function mapQuestionsToUnits(
     }
     const qNorm = Math.sqrt(qNormSq) || 1;
 
-    // Pre-evaluate domain signal boosts per unit index
     const domainBoosts = new Array<number>(entry.units.length).fill(0);
     for (const rule of DOMAIN_SIGNAL_RULES) {
-      if (rule.subject !== q.subject) continue;
+      if (rule.subject !== sub) continue;
       if (!rule.pattern.test(mappingBlob)) continue;
       for (let uIdx = 0; uIdx < entry.units.length; uIdx++) {
         if (rule.unitNamePattern.test(entry.units[uIdx].unit_name)) {
@@ -487,6 +500,7 @@ export function mapQuestionsToUnits(
 
     let bestIdx = -1;
     let bestScore = 0;
+    let bestKwHits = 0;
     for (let uIdx = 0; uIdx < entry.vectors.length; uIdx++) {
       const uv = entry.vectors[uIdx];
       let dot = 0;
@@ -506,12 +520,87 @@ export function mapQuestionsToUnits(
       if (score > bestScore) {
         bestScore = score;
         bestIdx = uIdx;
+        bestKwHits = kwHits;
       }
     }
 
-    // Strict confidence threshold: NEVER silently dump unmatched questions into units[0]
-    return bestIdx >= 0 && bestScore >= 0.12 ? entry.units[bestIdx].unit_name : 'Unmapped';
+    const hadDomainBoost = bestIdx >= 0 && domainBoosts[bestIdx] > 0;
+    const minThreshold = hadDomainBoost || bestKwHits >= 2 ? 0.12 : 0.18;
+    const unitName = bestIdx >= 0 && bestScore >= minThreshold ? entry.units[bestIdx].unit_name : 'Unmapped';
+    return { unitName, bestScore, hadDomainBoost };
+  };
+
+  return questions.map((q) => {
+    const rawBlob = `${q.question} ${q.option_1} ${q.option_2} ${q.option_3} ${q.option_4}`;
+    const mappingBlob = rawBlob
+      .replace(
+        /\bintegral\s+(solutions?|values?|roots?|multiples?|parts?|numbers?|points?|pairs?|coordinates?|powers?|exponents?|coefficients?|terms?)\b/gi,
+        'integer $1'
+      )
+      .replace(/\b(positive|negative|non[- ]?negative|non[- ]?zero)\s+integral\b/gi, '$1 integer');
+
+    const toks = tokenize(mappingBlob);
+    const taggedSub = normalizeSubject(q.subject);
+
+    const resultsBySub = SUBJECTS.map((sub) => ({
+      sub,
+      ...scoreSubject(sub, mappingBlob, toks),
+    }));
+
+    if (!taggedSub) {
+      resultsBySub.sort((a, b) => b.bestScore - a.bestScore);
+      const top = resultsBySub[0];
+      return {
+        subject: top.sub,
+        unit: top.unitName,
+        subjectChanged: true,
+      };
+    }
+
+    const currentRes = resultsBySub.find((r) => r.sub === taggedSub)!;
+    const others = resultsBySub.filter((r) => r.sub !== taggedSub).sort((a, b) => b.bestScore - a.bestScore);
+    const topOther = others[0];
+
+    const strongDomainOverride =
+      topOther &&
+      topOther.hadDomainBoost &&
+      !currentRes.hadDomainBoost &&
+      topOther.bestScore >= 0.55 &&
+      topOther.bestScore > currentRes.bestScore + 0.25;
+
+    const strongScoreOverride =
+      topOther &&
+      topOther.bestScore >= 0.75 &&
+      topOther.bestScore > currentRes.bestScore * 1.8 + 0.2;
+
+    if (strongDomainOverride || strongScoreOverride) {
+      return {
+        subject: topOther.sub,
+        unit: topOther.unitName,
+        subjectChanged: true,
+      };
+    }
+
+    return {
+      subject: taggedSub,
+      unit: currentRes.unitName,
+      subjectChanged: false,
+    };
   });
+}
+
+export function mapQuestionsToUnits(
+  questions: Array<{
+    subject: string;
+    question: string;
+    option_1: string;
+    option_2: string;
+    option_3: string;
+    option_4: string;
+  }>,
+  syllabusUnits: SyllabusUnit[]
+): string[] {
+  return classifyQuestionsWithSubject(questions, syllabusUnits).map((r) => r.unit);
 }
 
 export function estimateDifficulty(questionText: string, options: string[]): 'Easy' | 'Medium' | 'Hard' {
